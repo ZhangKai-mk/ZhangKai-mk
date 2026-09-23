@@ -1,0 +1,126 @@
+version: '3.9'
+
+services:
+  backend:
+    build:
+      context: ../backend
+    container_name: industrial-backend
+    ports:
+      # 端口是 18000 而不是默认的 8000。
+      # 原因：本机另一个项目（visionops-platform）的 visionops-backend 容器
+      # 占用了宿主机 8000，本项目后端会 EADDRINUSE 起不来。
+      # 改端口后同时要改：frontend/vite.config.ts 的 /api 代理、
+      # deploy/nginx/default.conf 的 proxy_pass、ai-service/.env 的 BACKEND_URL。
+      - "18000:18000"
+    environment:
+      - PYTHONUNBUFFERED=1
+      - ALLOWED_ORIGINS=*
+      - ZLMEDIAKIT_URL=http://zlmediakit:80
+      - ZLMEDIAKIT_SECRET=industrial-zlm-secret-2026
+      - DATABASE_URL=mysql+pymysql://industrial:industrial123@mysql:3306/industrial?charset=utf8mb4
+      # 补录队列：容器内用服务名 redis，不是 127.0.0.1
+      - REDIS_URL=redis://redis:6379/0
+      # MQTT 代理跑在**宿主机**上（apt 装的 mosquitto），不在 compose 里。
+      # 所以不能用 127.0.0.1 —— 那在容器内指的是容器自己。
+      # 必须走 host.docker.internal，并在下方 extra_hosts 里声明网关映射。
+      - MQTT_HOST=host.docker.internal
+      - MQTT_PORT=1883
+      - MQTT_USERNAME=industrial-backend
+      # ⚠️ 必须与宿主机 Mosquitto 里创建的用户密码一致，
+      #    且与 ai-service/.env 里的值保持一致。
+      #    这里写死的值仅供本机开发；上生产请改成从 secrets 注入。
+      - MQTT_PASSWORD=industrial-mqtt-2026
+      - MQTT_TOPIC=industrial/alarms
+    extra_hosts:
+      # 让容器能访问宿主机上的 Mosquitto。
+      # Docker 20.10+ 支持 host-gateway；Linux 上不写这条，
+      # host.docker.internal 这个主机名是不存在的。
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: industrial-redis
+    ports:
+      # 端口是 6380 而不是默认的 6379。
+      # 原因：宿主机上 6379 已被**另一个项目**的容器
+      # （visionops-redis，0.0.0.0:6379）占用。
+      # 指向它会把本项目的告警队列写进别人的 Redis 实例，
+      # 且对方容器一停本方补录能力跟着失效 ——
+      # 与 MySQL 从 3306 挪到 3307 是完全同一类冲突。
+      # 绑 127.0.0.1 而不对局域网暴露。
+      - "127.0.0.1:6380:6379"
+    command:
+      - redis-server
+      # AOF 持久化必须开。这个实例的唯一职责是"后端不可用时不丢告警"，
+      # 如果 Redis 自己重启就把队列清空，那这个模块就白写了。
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+    volumes:
+      - redis-data:/data
+    restart: unless-stopped
+
+  mysql:
+    image: mysql:8.0
+    container_name: industrial-mysql
+    ports:
+      # 注意端口是 3307 而不是默认的 3306。
+      # 原因：宿主机上另外装了一个本地 MySQL（mysql-server-core，systemd enabled），
+      # 它已占用 127.0.0.1:3306，导致 Docker 无法发布 3306，
+      # 应用会连到本地 MySQL 而不是这里，表现为"容器内密码对、容器外 Access denied"。
+      # 绑定到 127.0.0.1 而不是 0.0.0.0 也更安全：数据库不对局域网暴露。
+      - "127.0.0.1:3307:3306"
+    environment:
+      - MYSQL_ROOT_PASSWORD=root123
+      - MYSQL_DATABASE=industrial
+      - MYSQL_USER=industrial
+      - MYSQL_PASSWORD=industrial123
+      - TZ=Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      # 报警截图以 BLOB 入库，放宽单包大小限制
+      - --max_allowed_packet=64M
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-proot123"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:latest
+    container_name: industrial-nginx
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - backend
+      - zlmediakit
+    restart: unless-stopped
+
+  zlmediakit:
+    image: zlmediakit/zlmediakit:master
+    container_name: industrial-zlmediakit
+    ports:
+      - "1935:1935"
+      - "8080:80"
+      - "554:554"
+    volumes:
+      # 不要加 :ro，ZLMediaKit 启动时会写回 config.ini
+      - ./zlmediakit/config.ini:/opt/media/conf/config.ini
+    restart: unless-stopped
+
+volumes:
+  mysql-data:
+  redis-data:

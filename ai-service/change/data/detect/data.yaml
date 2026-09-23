@@ -1,0 +1,9 @@
+# 由「数据标注」页面导出的 YOLO 数据集（backend/app/services/annotation_service.py 生成）
+# 注意：这是一份快照。DB 里新增/修改标注后必须重新导出，否则训练用的是旧数据。
+path: /home/eden/ShiXun/project1-1/ai-service/change/data/detect
+train: images/train
+val: images/val
+# 任务 detect；训练集 8 张 / 验证集 2 张 / 共 164 个框 / 0 个已标关键点
+nc: 1
+names:
+  0: person

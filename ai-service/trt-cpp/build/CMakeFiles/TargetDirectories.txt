@@ -1,0 +1,6 @@
+/home/eden/ShiXun/project1-1/ai-service/trt-cpp/build/CMakeFiles/trt_pose.dir
+/home/eden/ShiXun/project1-1/ai-service/trt-cpp/build/CMakeFiles/trt_pose_bench.dir
+/home/eden/ShiXun/project1-1/ai-service/trt-cpp/build/CMakeFiles/test_trt_pose.dir
+/home/eden/ShiXun/project1-1/ai-service/trt-cpp/build/CMakeFiles/test.dir
+/home/eden/ShiXun/project1-1/ai-service/trt-cpp/build/CMakeFiles/edit_cache.dir
+/home/eden/ShiXun/project1-1/ai-service/trt-cpp/build/CMakeFiles/rebuild_cache.dir

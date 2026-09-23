@@ -1,0 +1,25 @@
+# AI 推理服务依赖（版本按当前已验证环境固定）
+#
+# 注意：torch 必须与显卡驱动 / CUDA 匹配。
+# 当前环境是 CUDA 13.2 版本（torch 2.14.0+cu132）。
+# 换机器时请按官方指引选择对应 wheel，否则会退回 CPU 推理（慢 10~30 倍）：
+#   pip install torch --index-url https://download.pytorch.org/whl/cu121
+torch==2.14.0
+ultralytics==8.4.147
+opencv-python==5.0.0.93
+numpy==2.5.2
+requests==2.34.2
+redis==8.1.0
+
+# 多模型任务（tasks/）用到的依赖：
+#   scipy —— 目标跟踪的匈牙利匹配（linear_sum_assignment）。
+#            不装也能跑：会自动退回贪心匹配（实测 id 稳定性略差）。
+scipy==1.18.1
+# 以下为**可选**依赖，按需安装，不装会自动降级（见 tasks/face.py 的后端探测顺序）：
+#   pip install mediapipe     # 人脸检测后端之一（自带模型，完全离线）
+#   pip install lap           # 用 ultralytics 的 ByteTrack/BoT-SORT 跟踪时必需
+#                             # （TRACK_BACKEND=ultralytics 时才需要）
+
+# 说明：模型权重 models/yolov8n-pose.pt 不走 pip 安装。
+# 首次运行 ultralytics 会自动下载；国内网络较慢时建议手动下载后放入 models/ 目录：
+#   https://github.com/ultralytics/assets/releases/download/v8.4.0/yolov8n-pose.pt

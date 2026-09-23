@@ -1,0 +1,74 @@
+# ============================================================================
+# 忽略规则
+#
+# 本项目把凭据放在 .env 里（ai-service/.env、frontend/.env、deploy/.env），
+# 与代码放在同一个目录树中。所以**必须**忽略它们，否则一次 git add .
+# 就会把 Mosquitto 密码、数据库密码一起提交上去。
+# 需要提交的是同名 .env.example 模板。
+# ============================================================================
+
+# ---- 配置与凭据 ----
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+# 数据库账号密码截图，绝不入库
+*密码*
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+yolo_opt/
+
+# ---- 前端 ----
+node_modules/
+frontend/dist/
+.vite/
+
+# ---- C++ 后端 ----
+# 构建产物不进仓库，由 CMake 重新生成（cmake -S backend-cpp -B backend-cpp/build）
+backend-cpp/build/
+*.o
+*.a
+*.so
+# 编译数据库，每次配置都会变，提交它只会造成无意义的冲突
+compile_commands.json
+
+# ---- 运行时产物 ----
+logs/
+*.pid
+*.log
+*.log.1
+# 告警记录的 SQLite 库，运行时产物（根目录与 backend/ 下都可能有）
+alarms.db
+# ultralytics 下载中断残留的临时文件
+*.part
+
+# 注意：runs/ 与 ai-service/change/experiments/ 里的指标、配置等
+# 文本结果是**实验记录**，需要保留，故不在此忽略。
+# 而模型权重（*.onnx / *.pt / *.engine）体积大且属二进制交付物，
+# 不进仓库，改由 GitHub Release 附件分发。
+
+# ---- 编辑器 / 系统 ----
+.vscode/
+.idea/
+.DS_Store
+
+
+# 大文件
+ai-service/models/change/calib.npz
+output3.zip
+
+# 模型权重与压缩包
+# *.engine 是 TensorRT 序列化引擎，与显卡/驱动强绑定，只在构建它的机器上可用
+*.npz
+*.zip
+*.pth
+*.pt
+*.onnx
+*.h5
+*.engine

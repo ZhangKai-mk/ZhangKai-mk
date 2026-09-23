@@ -1,0 +1,17 @@
+#   摄像头地址、阈值等配置
+#
+# 说明：服务的配置已统一到 .env 文件（见同目录 .env.example），
+# 由 run.sh 自动加载，无需手动 export。
+#
+#     cp ai-service/.env.example ai-service/.env   # 生成配置，然后按需修改
+#
+# 为什么不用 YAML 而用 .env：
+#     1. 不需要额外依赖（PyYAML），部署环境更干净
+#     2. 环境变量可直接被 systemd / Docker / Kubernetes 注入，
+#        同一套配置既能本地跑也能上容器，不用维护两份
+#     3. 命令行临时覆盖也天然支持：
+#            DETECT_FPS=2 ./run.sh
+#
+# 摄像头清单目前写在 stream_puller.py 的 CAMERA_LIST 里（含每路的账号密码），
+# 后续如需支持"前端动态增删摄像头"，应迁移到数据库的 cameras 表。
+

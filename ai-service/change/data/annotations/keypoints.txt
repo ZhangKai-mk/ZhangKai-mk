@@ -1,0 +1,7 @@
+0: nose（鼻）
+1: left_eye（左眼）
+2: right_eye（右眼）
+3: left_ear（左耳）
+4: right_ear（右耳）
+5: left_shoulder（左肩）
+6: right_shoulder（右肩）

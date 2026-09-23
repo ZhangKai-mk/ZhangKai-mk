@@ -1,0 +1,29 @@
+# ============================================================================
+# 纯 ONNX 部署环境的依赖（不装 PyTorch）
+#
+# 用途：部署到工控机时使用这份清单，避免安装 2~3GB 的 PyTorch 运行时。
+#
+#     pip install -r requirements-onnx.txt
+#
+# 注意：
+#   1. 这里装的是 CPU 版 onnxruntime。若部署机有 NVIDIA 显卡且想用 GPU，
+#      请改装 onnxruntime-gpu，并确保 CUDA 版本与它匹配
+#      （onnxruntime 的 CUDA 提供者通常针对特定 CUDA 大版本编译，
+#        版本不匹配会静默回退 CPU，用 python check_backend.py 可验证）。
+#   2. ultralytics 只用于 ONNX 的导出与校验（pt2onnx.py），
+#      实际推理走 onnx_backend.py，不依赖它，所以这里不装。
+#   3. 模型文件 models/*.onnx 需要单独拷贝到部署机，不通过 pip 分发。
+# ============================================================================
+
+onnxruntime>=1.18
+
+# OpenCV：拉流、图像处理、NMS（cv2.dnn.NMSBoxes）
+opencv-python>=4.8
+
+numpy>=1.24
+
+# 向后端上报检测结果 / 截图 / 指标
+requests>=2.31
+
+# ONNX 模型结构读取（pt2onnx.py 的模型信息打印）
+onnx>=1.15

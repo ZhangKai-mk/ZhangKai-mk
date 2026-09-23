@@ -1,0 +1,24 @@
+#!/bin/bash
+set -e
+
+# 启动 ZLMediaKit
+cd /home/eden/ShiXun/project1-1/deploy
+docker compose up -d zlmediakit
+
+
+# 启动后端
+conda activate yolo_opt
+cd /home/eden/ShiXun/project1-1/backend
+python -m uvicorn app.main:app --host 0.0.0.0 --port 18000
+
+
+# 启动AI服务
+conda activate yolo_opt
+cd /home/eden/ShiXun/project1-1/ai-service
+python -c "from stream_puller import StreamPuller; StreamPuller().pull_streams()"
+
+
+# 启动前端
+conda activate yolo_opt
+cd /home/eden/ShiXun/project1-1/frontend
+npm run dev

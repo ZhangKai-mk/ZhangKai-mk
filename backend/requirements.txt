@@ -1,0 +1,14 @@
+fastapi==0.141.1
+uvicorn==0.52.4
+pydantic==2.13.5
+httpx==0.28.1
+redis==5.2.0
+# ORM：app/database.py 直接依赖，之前漏了会导致镜像启动即崩溃
+SQLAlchemy==2.0.52
+# MySQL 驱动（纯 Python，无需编译）
+PyMySQL==1.1.1
+# 用于校验上传截图是否为合法图片，并读取宽高
+Pillow==11.3.0
+# MQTT 客户端：后端在告警入库成功后 publish，前端订阅后弹实时告警
+# （宿主机 Mosquitto，见 deploy/mqtt/ 与 docs/mqtt-redis.md）
+paho-mqtt==2.1.0
