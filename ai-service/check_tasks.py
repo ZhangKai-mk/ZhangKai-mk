@@ -84,7 +84,10 @@ def smoke_pipeline(frame, detections) -> bool:
             "camera_id": "smoke_01", "name": "冒烟", "ip": "127.0.0.1",
             "user": "x", "pwd": "x",
         }])
-        puller._last_analysis_report = 0.0
+        # 上报节流是按摄像头分开记的（camera_id -> 时刻），所以这里清空整张表。
+        # 直接赋 0.0 会让下面的 .get() 抛 AttributeError —— 冒烟测试会失败在
+        # "上报通道"这一步而不是真的集成问题上，属于会误导人的假报警。
+        puller._last_analysis_report.clear()
         state = {
             "sleeping_gate": DurationAlarmGate(threshold_seconds=puller.sleeping_threshold,
                                                cooldown_seconds=puller.alarm_cooldown),

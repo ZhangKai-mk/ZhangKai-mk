@@ -52,12 +52,16 @@ const METRICS_INTERVAL_MS = 5000
 const TRAIL_LENGTH = 24              // 轨迹尾巴保留多少个点
 // 各任务"多久没更新算过期"。按任务自己的频率判断，不能一刀切：
 // 人脸是 0.5fps、深度 1fps，用同一个阈值会让它们一直显示成过期。
+// ⚠️ 下限还有一条硬约束：**必须 > 上报间隔（ANALYSIS_REPORT_SEC，默认 5s）**。
+//    多模型结果是每 5 秒上报一批的，即使任务本身 4fps，前端看到的 task_age
+//    也在 0~5 秒之间抖动 —— 阈值设 3 秒会让姿态/跟踪周期性显示"数据偏旧"，
+//    明明一切正常却像在报故障。所以要给上报间隔留出余量（5 + 自身周期 + 抖动）。
 const TASK_TTL_SECONDS: Record<string, number> = {
-  pose: 3,
-  track: 3,
-  depth: 6,
-  reid: 6,
-  face: 10,
+  pose: 8,
+  track: 8,
+  depth: 8,
+  reid: 8,
+  face: 12,
 }
 
 const videoElement = ref<HTMLVideoElement | null>(null)
@@ -177,13 +181,46 @@ const reidByTrack = computed(() => {
   return map
 })
 
-const depthByIndex = computed(() => {
-  const map = new Map<number, number>()
+/** 归一化框的 IoU：只用来判断"哪个深度结果对应哪条轨迹" */
+const bboxIou = (a: number[], b: number[]): number => {
+  if (a.length !== 4 || b.length !== 4) return 0
+  const left = Math.max(a[0], b[0])
+  const top = Math.max(a[1], b[1])
+  const right = Math.min(a[2], b[2])
+  const bottom = Math.min(a[3], b[3])
+  if (right <= left || bottom <= top) return 0
+  const intersection = (right - left) * (bottom - top)
+  const areaA = Math.max(0, a[2] - a[0]) * Math.max(0, a[3] - a[1])
+  const areaB = Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1])
+  const union = areaA + areaB - intersection
+  return union > 0 ? intersection / union : 0
+}
+
+// 低于这个重叠度宁可不标，也不要标到别人身上
+const DEPTH_MATCH_MIN_IOU = 0.3
+
+/**
+ * 取某条轨迹对应的"距离（米）"。
+ *
+ * 为什么用框的重叠度配，而不是用下标：
+ *   1. `depth.persons[].index` 是**主链路 detections 的下标**，而轨迹数组只含
+ *      **已确认**轨迹（TRACK_MIN_HITS=2，刚出现的人会被滤掉），且顺序是
+ *      "轨迹创建顺序"，不是本帧检测框的顺序 —— 两者从口径上就不等价；
+ *   2. 两个任务频率不同（深度 1fps / 跟踪 4fps），拿到的根本不是同一帧。
+ * 用下标配对会错位（米数贴到别人身上）；两个结果都带归一化 bbox，用 IoU 配对才是对的口径。
+ */
+const depthForTrack = (bbox: number[]): number | undefined => {
+  let best: number | undefined
+  let bestIou = DEPTH_MATCH_MIN_IOU
   for (const person of currentDepth.value?.persons || []) {
-    map.set(person.index, person.depth_m)
+    const iou = bboxIou(bbox, person.bbox)
+    if (iou > bestIou) {
+      bestIou = iou
+      best = person.depth_m
+    }
   }
-  return map
-})
+  return best
+}
 
 const depthSummary = computed(() => {
   const depth = currentDepth.value
@@ -246,7 +283,9 @@ const playSelectedDevice = async (device: Device) => {
     errorMessage.value = `无法播放「${device.name}」，视频流可能已中断，请稍后重试。`
   })
   player.load()
-  player.play().catch(() => {
+  // flv.js 的 play() 类型是 `void | Promise<void>`（有的实现返回 Promise，有的不返回），
+  // 直接 .catch 过不了类型检查。包一层 Promise.resolve 既保持行为又类型安全。
+  Promise.resolve(player.play()).catch(() => {
     errorMessage.value = '浏览器阻止了自动播放，请点击视频播放按钮。'
   })
 }
@@ -348,7 +387,7 @@ const paintTracks = (context: CanvasRenderingContext2D, stageWidth: number, stag
       }
     }
     // 深度任务给的"这个人的距离"直接标在框上——这是深度最有用的用法
-    const depth = depthByIndex.value.get(tracks.indexOf(track))
+    const depth = depthForTrack(track.bbox)
     if (depth !== undefined) {
       const bbox = track.bbox
       const left = bbox[2] * stageWidth

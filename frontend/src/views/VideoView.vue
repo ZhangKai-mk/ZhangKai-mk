@@ -1237,7 +1237,9 @@ const playSelectedDevice = async (device: Device) => {
     errorMessage.value = `无法播放「${device.name}」，视频流可能已中断，请稍后重试。`
   })
   player.load()
-  player.play().catch(() => {
+  // 同「多模型分析」页：flv.js 的 play() 返回 `void | Promise<void>`，
+  // 包一层 Promise.resolve 才能安全地挂 catch（类型检查用）。
+  Promise.resolve(player.play()).catch(() => {
     errorMessage.value = '浏览器阻止了自动播放，请点击视频播放按钮。'
   })
 

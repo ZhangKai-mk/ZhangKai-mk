@@ -1,0 +1,19 @@
+# 由 kd/kd_dataset.py 生成：GT 图（gt_*）+ 无标注帧（ul_*）
+# ⚠️ 这是一份软链接视图；GT 或帧区间变了要重新生成（--rebuild-data）。
+path: /home/eden/ShiXun/project1-1/ai-service/change/data/kd_mixed
+train: images/train
+val: images/val
+kpt_shape:
+- 7
+- 3
+flip_idx:
+- 0
+- 2
+- 1
+- 4
+- 3
+- 6
+- 5
+nc: 1
+names:
+  0: person

@@ -1,0 +1,205 @@
+{
+  "env": {
+    "device": "0",
+    "torch": "2.14.0+cu132",
+    "cuda_available": true,
+    "ultralytics": "8.4.147",
+    "teacher": "/home/eden/ShiXun/project1-1/ai-service/models/yolov8n-pose.pt",
+    "teacher_exists": true,
+    "student_yaml": "/home/eden/ShiXun/project1-1/ai-service/change/yolov8n-pose7-relu.yaml",
+    "student_yaml_exists": true,
+    "frames_dir": "/home/eden/ShiXun/project1-1/output3",
+    "frames_total": 485,
+    "annotation_dir": "/home/eden/ShiXun/project1-1/ai-service/change/data/annotations",
+    "gpu": "NVIDIA GeForce RTX 5070 Laptop GPU",
+    "gpu_mem_gb": 7.5
+  },
+  "sections": {
+    "kpt": {
+      "verify_images": [
+        "/home/eden/ShiXun/project1-1/ai-service/change/data/annotations/images/train/frame_0000011.jpg",
+        "/home/eden/ShiXun/project1-1/ai-service/change/data/annotations/images/train/frame_0000012.jpg",
+        "/home/eden/ShiXun/project1-1/ai-service/change/data/annotations/images/train/frame_0000013.jpg",
+        "/home/eden/ShiXun/project1-1/ai-service/change/data/annotations/images/train/frame_0000014.jpg",
+        "/home/eden/ShiXun/project1-1/ai-service/change/data/annotations/images/train/frame_0000016.jpg",
+        "/home/eden/ShiXun/project1-1/ai-service/change/data/annotations/images/train/frame_0000017.jpg",
+        "/home/eden/ShiXun/project1-1/ai-service/change/data/annotations/images/train/frame_0000018.jpg",
+        "/home/eden/ShiXun/project1-1/ai-service/change/data/annotations/images/train/frame_0000019.jpg",
+        "/home/eden/ShiXun/project1-1/ai-service/change/data/annotations/images/train/frame_0000104.jpg",
+        "/home/eden/ShiXun/project1-1/ai-service/change/data/annotations/images/train/frame_0000106.jpg"
+      ],
+      "keypoint_output_layers": [
+        "model.22.cv4.0.2.weight",
+        "model.22.cv4.0.2.bias",
+        "model.22.cv4.1.2.weight",
+        "model.22.cv4.1.2.bias",
+        "model.22.cv4.2.2.weight",
+        "model.22.cv4.2.2.bias"
+      ],
+      "is_keypoint_layer_check": {
+        "model.22.cv4.0.2.weight": true
+      },
+      "correct_rows": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20
+      ],
+      "wrong_rows": [
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44,
+        45,
+        46,
+        47,
+        48,
+        49,
+        50
+      ],
+      "variants": {
+        "correct_slice": {
+          "transfer": {
+            "exact": 361,
+            "kpt_slice": 6,
+            "shape_mismatch": 30,
+            "source_missing": 0
+          },
+          "verify_problems": 0,
+          "activations": {
+            "ReLU": 0,
+            "SiLU": 63
+          },
+          "semantics": {
+            "teacher_persons": 38,
+            "student_persons": 38,
+            "matched_instances": 38,
+            "high_conf_points": 169,
+            "hits": 15,
+            "hit_ratio": 0.0888,
+            "per_point_normalized_error": {
+              "nose": 0.304,
+              "right_eye": 0.299,
+              "right_ear": 0.4222,
+              "left_shoulder": 0.254,
+              "right_shoulder": 0.2669,
+              "left_ear": 0.2695,
+              "left_eye": 0.2979
+            },
+            "point_layout_in_box": {
+              "nose": {
+                "rel_y": 0.075,
+                "rel_x": 0.483
+              },
+              "left_eye": {
+                "rel_y": 0.002,
+                "rel_x": 0.533
+              },
+              "right_eye": {
+                "rel_y": 0.016,
+                "rel_x": 0.468
+              },
+              "left_ear": {
+                "rel_y": 0.066,
+                "rel_x": 0.548
+              },
+              "right_ear": {
+                "rel_y": -0.219,
+                "rel_x": 0.232
+              },
+              "left_shoulder": {
+                "rel_y": 0.279,
+                "rel_x": 0.571
+              },
+              "right_shoulder": {
+                "rel_y": 0.304,
+                "rel_x": 0.393
+              }
+            },
+            "mean_rel_y": 0.075,
+            "conf_min": 0.5,
+            "hit_limit": 0.1
+          }
+        },
+        "wrong_slice": {
+          "transfer": {
+            "exact": 361,
+            "kpt_slice": 6,
+            "shape_mismatch": 30,
+            "source_missing": 0
+          },
+          "verify_problems": 0,
+          "activations": {
+            "ReLU": 0,
+            "SiLU": 63
+          },
+          "semantics": {
+            "teacher_persons": 38,
+            "student_persons": 38,
+            "matched_instances": 38,
+            "high_conf_points": 41,
+            "hits": 4,
+            "hit_ratio": 0.0976,
+            "per_point_normalized_error": {
+              "nose": 0.1901,
+              "right_eye": 0.3096,
+              "left_eye": 0.3095
+            },
+            "point_layout_in_box": {
+              "nose": {
+                "rel_y": 0.274,
+                "rel_x": 0.347
+              },
+              "left_eye": {
+                "rel_y": 0.617,
+                "rel_x": 0.597
+              },
+              "right_eye": {
+                "rel_y": 0.635,
+                "rel_x": 0.434
+              },
+              "left_ear": {},
+              "right_ear": {},
+              "left_shoulder": {},
+              "right_shoulder": {}
+            },
+            "mean_rel_y": 0.509,
+            "conf_min": 0.5,
+            "hit_limit": 0.1
+          }
+        }
+      },
+      "conclusion": "✅ 切片语义正确：正确切片的 7 个点平均落在检测框内 y=0.07（上半身 = 鼻/眼/耳/肩），而故意错位的切片 y=0.51（下半身 = 髀/膝/踝）。高置信点数 169 vs 41、命中率 0.0888 vs 0.0976",
+      "_ok": true,
+      "_seconds": 7.44
+    }
+  }
+}

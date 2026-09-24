@@ -61,6 +61,9 @@ export type AnnotationFrame = {
   mime_type: string
   image_size: number
   box_count: number
+  // 关键点总数。**只有列表接口会回填真实值**，详情/创建接口恒为 0
+  // （它不是数据库列，是在查询时聚合出来的，见 backend-cpp annotation_service）。
+  kpt_count: number
   note: string
   created_at: string | null
   updated_at: string | null

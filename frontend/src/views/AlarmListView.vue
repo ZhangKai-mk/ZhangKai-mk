@@ -41,8 +41,12 @@ const fetchData = async () => {
       fetchDevices(),
     ])
 
-    summary.value = dashboardResponse.data
-    alarms.value = summary.value.recent_alarms || []
+    // 先落到局部变量再用：直接写 summary.value = xxx 之后的 summary.value
+    // 在 TS 看来仍是 Summary | null（ref 的可变属性不做流分析收窄），
+    // 于是下一行取 recent_alarms 被报“possibly null”。
+    const dashboard = dashboardResponse.data as Summary
+    summary.value = dashboard
+    alarms.value = dashboard.recent_alarms || []
     cameras.value = deviceResponse.data
   } catch (error) {
     console.error('fetch dashboard data failed', error)

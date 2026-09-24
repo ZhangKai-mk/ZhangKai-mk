@@ -27,6 +27,7 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -44,6 +45,13 @@ class DepthTask(BaseTask):
         super().__init__(settings)
         self.model = None
         self.reason = "尚未加载"
+        # 推理锁：**必须有**。每路摄像头一个线程共享同一个 YOLO 实例，
+        # 而 ultralytics 的 `model.predict()` 把 predictor/args/输入形状都挂在
+        # model 对象上（不是纯函数），两个线程同时进会互相覆盖对方的中间状态：
+        # 轻则耗时抖动，重则输入尺寸串号（深度图与画面尺度不一致）。
+        # 同文件的人脸任务就因为这个类的竞态真实报错过（见 tasks/face.py）。
+        # depth 是 1fps，串行化点开销可忽略（实测 P50 ≈ 120ms）。
+        self._infer_lock = threading.Lock()
 
     # ------------------------------------------------------------------
     def load(self) -> None:
@@ -84,8 +92,12 @@ class DepthTask(BaseTask):
         if self.model is None:
             return {"skipped": True, "reason": self.reason}
 
-        result = self.model.predict(frame, imgsz=self.settings.depth_imgsz,
-                                    verbose=False, device=self._device())[0]
+        result = None
+        # 锁的范围只包住前向（锁的理由见 __init__）：
+        # 后处理/热力图编码是纯 numpy，不碰共享状态，放在锁外减少持锁时间。
+        with self._infer_lock:
+            result = self.model.predict(frame, imgsz=self.settings.depth_imgsz,
+                                        verbose=False, device=self._device())[0]
         depth_map = result.depth
         if depth_map is None:
             return {"error": "模型没有返回深度图（权重不是 depth 任务？）"}

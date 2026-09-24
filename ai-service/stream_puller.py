@@ -64,6 +64,35 @@ CAMERA_LIST = [
 ]
 
 
+# ---------------------------------------------------------------------------
+# 本地演示源（可选，默认关闭）
+# ---------------------------------------------------------------------------
+# 为什么需要它：整套多模型能力**必须先有帧**才能生效。
+# `check_tasks.py --all-tasks` 只能证明"任务本身能跑"，证明不了
+# 拉流 → 推理 → 上报 → 前端叠加这条完整链路。而本项目的真机摄像头在
+# 10.223.11.x 实训网段，换网段/换机器之后往往不可达（RTSP 554 直接不通），
+# 这时没有视频源，页面上就是一片"无流 + 数据过期"，看起来像功能坏了。
+#
+# 用法：设置 DEMO_STREAM_URL 指向本机 ZLMediaKit 里的一路流，
+# 本文件就会把这一路**当成普通摄像头**加进 CAMERA_LIST（拉流、推理、转推、
+# 上报、设备注册全部走同一条代码路径，不是特判）。
+# 造这路流用 `ai-service/start_demo_stream.sh`（ffmpeg 把 mp4 循环推进 ZLM）。
+# 不设置这个变量时，CAMERA_LIST 与以前完全一致。
+DEMO_STREAM_URL = os.getenv("DEMO_STREAM_URL", "").strip()
+
+if DEMO_STREAM_URL:
+    CAMERA_LIST.append({
+        "camera_id": os.getenv("DEMO_CAMERA_ID", "cam_demo"),
+        "name": os.getenv("DEMO_CAMERA_NAME", "本地演示流"),
+        # 直接给完整地址（真实摄像头的 ip/user/pwd 三件套在这里不适用）
+        "url": DEMO_STREAM_URL,
+        # 下面三个字段用不到，但补上空串，避免各处 .get()/下标取值时形态不一致
+        "ip": "",
+        "user": "",
+        "pwd": "",
+    })
+
+
 class StreamPuller:
     def __init__(self, camera_list=None):
         self.camera_list = camera_list or CAMERA_LIST
@@ -138,7 +167,13 @@ class StreamPuller:
         self.task_settings = load_settings()
         self.task_runner = None
         self._task_runner_lock = threading.Lock()
-        self._last_analysis_report = 0.0
+        # 多模型上报的节流时间戳，**按摄像头分开记**（camera_id -> 上次上报时刻）。
+        # 为什么不能用一个全局值：上报的 payload 是"一路一份"的
+        # （不像 metrics 那样把所有摄像头聚合成一份快照），
+        # 用一个全局值会让 5 路互相抢配额 —— 每 5 秒只有一路能报出去，
+        # 单路实际约 25 秒才更新一次，超过后端 15 秒的过期阈值，
+        # 前端就会周期性判定"数据已过期"并清空叠加层（观感是一直在闪）。
+        self._last_analysis_report: dict = {}
 
         self.reporter = AlarmReporter(
             base_url=self.backend_url,
@@ -224,17 +259,18 @@ class StreamPuller:
             return frame
 
     def _report_analysis_if_due(self, camera_id):
-        """按间隔把多模型结果推给后端（低频，默认 5 秒）。"""
+        """按间隔把多模型结果推给后端（低频，默认 5 秒，**每路各自计时**）。"""
         runner = self.task_runner
         if runner is None:
             return
         now = time.time()
-        if now - self._last_analysis_report < self.task_settings.report_interval:
+        last_report = self._last_analysis_report.get(camera_id, 0.0)
+        if now - last_report < self.task_settings.report_interval:
             return
         latest = runner.latest(camera_id)
         if not latest or not latest.get("tasks"):
             return
-        self._last_analysis_report = now
+        self._last_analysis_report[camera_id] = now
         self.reporter.report_analysis(camera_id, {
             "frame_ts": latest.get("frame_ts"),
             "tasks": latest.get("tasks") or {},
@@ -305,6 +341,11 @@ class StreamPuller:
             return False
 
     def _build_rtsp_url(self, cam_info):
+        # 演示源直接给完整 URL；真实摄像头按 ip/user/pwd/rtsp_path 拼串。
+        # 两条路径都只从这里出口 —— 拉流（_pull_one）与转推（StreamPusher）
+        # 都用这个函数，所以改一处两边同时生效，不会出现"能拉不能推"。
+        if cam_info.get("url"):
+            return cam_info["url"]
         stream_path = cam_info.get("rtsp_path", "/h264/ch1/main/av_stream")
         return (
             f"rtsp://{cam_info['user']}:{cam_info['pwd']}@{cam_info['ip']}"

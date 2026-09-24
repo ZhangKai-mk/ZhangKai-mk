@@ -32,6 +32,7 @@
 
 from __future__ import annotations
 
+import threading
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -56,6 +57,16 @@ class FaceTask(BaseTask):
         self.detector = None
         self.reason = "尚未加载"
         self._image_size: Tuple[int, int] = (0, 0)
+        # 推理锁：**必须有**。
+        # 每路摄像头一个线程，但探测器实例是全局共享的，而
+        # `cv2.FaceDetectorYN` 不是线程安全的（内部复用输入/输出缓冲）。
+        # 不加锁的表现（本机实测）：多路同时进人脸检测时
+        # `OpenCV(5.0.0) dnn/src/net_impl2.cpp:1319: error: (-215:Assertion failed)
+        #  buf.shape() == m.shape() in function 'forwardGraph'`，任务直接失败。
+        # 更隐蔽的是 `setInputSize` 与 `detect` 之间的竞态：A 摄像头刚把输入尺寸
+        # 设成自己的，B 摄像头就拿 B 的帧去检测 —— 不报错，但框会**错位**。
+        # 人脸只有 0.5fps，串行化点开销可以忽略（实测 P50 ≈ 190ms，占用率 \u003c 60%）。
+        self._infer_lock = threading.Lock()
 
     # ------------------------------------------------------------------
     def load(self) -> None:
@@ -157,12 +168,14 @@ class FaceTask(BaseTask):
         if self.detector is None:
             return {"skipped": True, "reason": self.reason}
 
-        if self.backend == "yunet":
-            faces = self._detect_yunet(frame)
-        elif self.backend == "mediapipe":
-            faces = self._detect_mediapipe(frame)
-        else:
-            faces = self._detect_haar(frame)
+        # 整个"设输入尺寸 + 前向"必须在锁内（锁的理由见 __init__）
+        with self._infer_lock:
+            if self.backend == "yunet":
+                faces = self._detect_yunet(frame)
+            elif self.backend == "mediapipe":
+                faces = self._detect_mediapipe(frame)
+            else:
+                faces = self._detect_haar(frame)
 
         payload: Dict[str, Any] = {
             "backend": self.backend,

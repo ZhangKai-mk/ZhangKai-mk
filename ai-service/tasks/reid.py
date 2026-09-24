@@ -43,7 +43,7 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 
-from tasks.base import BaseTask, TaskContext, crop_person, ort_inference_device
+from tasks.base import BaseTask, TaskContext, crop_person
 from tasks.settings import TaskSettings, resolve_weight
 
 
@@ -90,10 +90,8 @@ class ReIDTask(BaseTask):
         path = resolve_weight(self.settings.reid_weights)
         if path.exists():
             try:
-                from ultralytics.trackers.utils.reid import ReID
-
-                self._encoder = ReID(str(path), device=self._device())
-                self.encoder_name = f"ultralytics/{path.name}"
+                self._encoder = _OnnxEncoder(path, num_threads=self.settings.reid_num_threads)
+                self.encoder_name = f"onnx/{path.name}"
                 self.available = True
                 self.reason = ""
                 self._loaded = True
@@ -283,10 +281,6 @@ class ReIDTask(BaseTask):
                 "match_threshold": self.settings.reid_sim_threshold,
                 "matches": scored[:top_k]}
 
-    def _device(self) -> str:
-        """选择推理设备（复用 base.ort_inference_device 的说明与判断）。"""
-        return ort_inference_device()
-
     def describe(self) -> Dict[str, Any]:
         info = super().describe()
         info.update({
@@ -298,6 +292,127 @@ class ReIDTask(BaseTask):
             "uses_face": False,      # 显式声明：ReID 不使用人脸特征
         })
         return info
+
+
+# ---------------------------------------------------------------------------
+# 外观编码器（自己建 ORT session）
+# ---------------------------------------------------------------------------
+class _OnnxEncoder:
+    """把（整帧 + 人体框）批量编码成外观特征向量。
+
+    ========================================================================
+    为什么不用 `ultralytics.trackers.utils.reid.ReID`（本机实测数据）
+    ========================================================================
+    那个封装内部走 AutoBackend 建 ORT session，**线程数不可控**（默认吃满物理核）。
+    本机 24 核，8 个人框的单次编码：
+        ultralytics 封装：90 ms / **11 核**      （6 路并发时整机 CPU 被吃到 22 核）
+        自建 session  ：62 ms / **1.4 核**（intra_op=2，6 路并发共约 3 核）
+    两者速度差不多，但 CPU 差 8 倍 —— 多模型里“省不省 CPU”决定了功能能不能常开，
+    所以自己建 session（同时去掉了一个第三方内部 API 的依赖）。
+
+    ========================================================================
+    预处理**严格复刻** ultralytics（否则底库特征与 0.70 的相似度阈值口径会变）
+    ========================================================================
+        · 裁剪框 = save_one_box(gain=1.02, pad=10)：
+          xyxy→xywh，宽高乘 1.02 再加 10px，再转回 xyxy 取整、clip 到画面内；
+        · 缩放 = 双线性到模型输入尺寸（模型自己声明，本例 224）；
+        · 通道顺序 = BGR（ultralytics 内部 RGB 后又翻回 BGR，两次翻转等于不变）；
+        · 归一化 = /255，输出 NCHW float32。
+    实测与 ultralytics 输出的余弦相似度 ≥ 0.999（差异只来自 cv2 与 torch 的双线性
+    实现细节），远小于 0.70 这个阈值本身的余量。
+    """
+
+    GAIN = 1.02     # 与 ultralytics save_one_box 的默认值一致
+    PAD = 10        # 同上
+
+    def __init__(self, path, num_threads: int = 2) -> None:
+        import onnxruntime as ort
+
+        options = ort.SessionOptions()
+        # ⚠️ 这两行不是“调优”，是“这个功能能不能常开”的关键：
+        #    ORT 默认 intra_op = 物理核数（本机 24）。给 224×224 的小 batch 开 24 个
+        #    线程，线程同步的开销远大于收益 —— 实测单次调用烧 11 核（时间没变快）。
+        options.intra_op_num_threads = max(1, int(num_threads))
+        options.inter_op_num_threads = 1
+        options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+
+        # 提供者选择复用项目已有的预检（onnx_backend.usable_providers）：
+        # 它用 ctypes 真试加载过 .so，不会出现“报可用、建会话才失败”的假可用。
+        providers = ["CPUExecutionProvider"]
+        try:
+            import onnx_backend
+
+            if "CUDAExecutionProvider" in onnx_backend.usable_providers():
+                providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        except Exception:  # noqa: BLE001 - 探测失败就用 CPU，不影响功能
+            pass
+
+        self.session = ort.InferenceSession(str(path), options, providers=providers)
+        self.active_providers = self.session.get_providers()
+        inputs = self.session.get_inputs()[0]
+        self.input_name = inputs.name
+        shape = list(inputs.shape)
+        # 模型可能声明固定输入尺寸/固定 batch（静态导出的模型很常见）
+        self.imgsz = shape[2] if isinstance(shape[2], int) else 224
+        self.batch_size = shape[0] if isinstance(shape[0], int) and shape[0] > 0 else None
+
+    # ------------------------------------------------------------------
+    def __call__(self, frame: np.ndarray, dets: np.ndarray) -> List[Optional[np.ndarray]]:
+        """dets 为 (N,4) 的 xywh（像素），与 ultralytics 的 ReID 接口一致。"""
+        crops = [self._crop(frame, dets[index, :4]) for index in range(len(dets))]
+        usable = [crop for crop in crops if crop is not None and crop.size > 0]
+        if not usable:
+            return [None] * len(crops)
+
+        batch = np.stack([self._to_tensor(crop) for crop in usable])
+        features = iter(self._forward(batch))
+        # 无效框的位置返回 None，调用方按“全零向量”处理（与原实现一致）
+        return [next(features) if (crop is not None and crop.size > 0) else None
+                for crop in crops]
+
+    # ------------------------------------------------------------------
+    def _crop(self, frame: np.ndarray, box: Sequence[float]) -> Optional[np.ndarray]:
+        """按 save_one_box 的规则裁剪（宽高放大 → 取整 → clip）。"""
+        height, width = frame.shape[:2]
+        center_x, center_y, box_w, box_h = [float(value) for value in box[:4]]
+        box_w = box_w * self.GAIN + self.PAD
+        box_h = box_h * self.GAIN + self.PAD
+        # 先 clamp 到画面内再取整：与 ultralytics 的“先取整再 clip”结果一致
+        # （坐标均为正时两者等价，而这里全部由左/上裁剪产生）
+        left = int(max(0.0, min(float(width), center_x - box_w / 2)))
+        top = int(max(0.0, min(float(height), center_y - box_h / 2)))
+        right = int(max(0.0, min(float(width), center_x + box_w / 2)))
+        bottom = int(max(0.0, min(float(height), center_y + box_h / 2)))
+        if right - left < 2 or bottom - top < 2:
+            return None
+        return frame[top:bottom, left:right]
+
+    def _to_tensor(self, crop: np.ndarray) -> np.ndarray:
+        """裁剪图 → NCHW float32（双线性缩放到模型输入尺寸，/255）。"""
+        import cv2
+
+        resized = cv2.resize(crop, (int(self.imgsz), int(self.imgsz)),
+                             interpolation=cv2.INTER_LINEAR)
+        return np.ascontiguousarray(resized.transpose(2, 0, 1), dtype=np.float32) / 255.0
+
+    def _forward(self, batch: np.ndarray) -> List[np.ndarray]:
+        """前向。模型 batch 固定时不匹配会报错，所以按 bs 分块并在末块补齐。"""
+        size = self.batch_size
+        if size is None or batch.shape[0] == size:
+            output = self.session.run(None, {self.input_name: batch})[0]
+        else:
+            chunks = []
+            for start in range(0, batch.shape[0], size):
+                chunk = batch[start:start + size]
+                if chunk.shape[0] < size:      # 末块不足：复制最后一张补齐（结果会被截断）
+                    pad = np.repeat(chunk[-1:], size - chunk.shape[0], axis=0)
+                    chunk = np.concatenate([chunk, pad], axis=0)
+                chunks.append(self.session.run(None, {self.input_name: chunk})[0])
+            output = np.concatenate(chunks, axis=0)[:batch.shape[0]]
+        output = np.asarray(output, dtype=np.float32)
+        if output.ndim == 1:                    # 单目标时可能返回 (512,) 而不是 (1,512)
+            output = output.reshape(1, -1)
+        return [output[index] for index in range(output.shape[0])]
 
 
 # ---------------------------------------------------------------------------

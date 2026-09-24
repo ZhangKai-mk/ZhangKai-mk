@@ -1,0 +1,434 @@
+[
+  {
+    "student": "/home/eden/ShiXun/project1-1/ai-service/runs/kd/G0_gt_only/weights/best.pt",
+    "reference": "/home/eden/ShiXun/project1-1/ai-service/models/yolov8n-pose.pt",
+    "frames": 20,
+    "reference_dets": 164,
+    "student_dets": 38,
+    "matched": 19,
+    "match_rate": 0.1159,
+    "count_ratio": 0.2317,
+    "oks_mean": 0.0006,
+    "oks50": 0.0,
+    "kpt_l2_norm": 0.5735,
+    "posture_pairs": 19,
+    "posture_agree": 0.0,
+    "sleep_pairs": 19,
+    "sleep_agree": 1.0,
+    "imgsz": 640,
+    "conf": 0.35,
+    "iou": 0.7,
+    "kpt_count": 7,
+    "per_frame": [
+      {
+        "frame": "frame_00300.jpg",
+        "reference": 8,
+        "student": 3,
+        "matched": 1
+      },
+      {
+        "frame": "frame_00301.jpg",
+        "reference": 8,
+        "student": 2,
+        "matched": 1
+      },
+      {
+        "frame": "frame_00302.jpg",
+        "reference": 8,
+        "student": 3,
+        "matched": 1
+      },
+      {
+        "frame": "frame_00303.jpg",
+        "reference": 9,
+        "student": 2,
+        "matched": 1
+      },
+      {
+        "frame": "frame_00304.jpg",
+        "reference": 9,
+        "student": 1,
+        "matched": 1
+      },
+      {
+        "frame": "frame_00305.jpg",
+        "reference": 8,
+        "student": 2,
+        "matched": 1
+      },
+      {
+        "frame": "frame_00306.jpg",
+        "reference": 9,
+        "student": 1,
+        "matched": 1
+      },
+      {
+        "frame": "frame_00307.jpg",
+        "reference": 7,
+        "student": 2,
+        "matched": 1
+      },
+      {
+        "frame": "frame_00308.jpg",
+        "reference": 8,
+        "student": 1,
+        "matched": 1
+      },
+      {
+        "frame": "frame_00309.jpg",
+        "reference": 9,
+        "student": 1,
+        "matched": 1
+      },
+      {
+        "frame": "frame_00310.jpg",
+        "reference": 9,
+        "student": 3,
+        "matched": 1
+      },
+      {
+        "frame": "frame_00311.jpg",
+        "reference": 8,
+        "student": 3,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00312.jpg",
+        "reference": 8,
+        "student": 2,
+        "matched": 1
+      },
+      {
+        "frame": "frame_00313.jpg",
+        "reference": 9,
+        "student": 2,
+        "matched": 1
+      },
+      {
+        "frame": "frame_00314.jpg",
+        "reference": 7,
+        "student": 2,
+        "matched": 1
+      },
+      {
+        "frame": "frame_00315.jpg",
+        "reference": 7,
+        "student": 2,
+        "matched": 1
+      },
+      {
+        "frame": "frame_00316.jpg",
+        "reference": 7,
+        "student": 2,
+        "matched": 1
+      },
+      {
+        "frame": "frame_00317.jpg",
+        "reference": 7,
+        "student": 1,
+        "matched": 1
+      },
+      {
+        "frame": "frame_00318.jpg",
+        "reference": 9,
+        "student": 1,
+        "matched": 1
+      },
+      {
+        "frame": "frame_00319.jpg",
+        "reference": 10,
+        "student": 2,
+        "matched": 1
+      }
+    ],
+    "label": "G0_gt_only"
+  },
+  {
+    "student": "/home/eden/ShiXun/project1-1/ai-service/runs/kd/G2s_silu_random/weights/best.pt",
+    "reference": "/home/eden/ShiXun/project1-1/ai-service/models/yolov8n-pose.pt",
+    "frames": 20,
+    "reference_dets": 164,
+    "student_dets": 0,
+    "matched": 0,
+    "match_rate": 0.0,
+    "count_ratio": 0.0,
+    "oks_mean": null,
+    "oks50": null,
+    "kpt_l2_norm": null,
+    "posture_pairs": 0,
+    "posture_agree": null,
+    "sleep_pairs": 0,
+    "sleep_agree": null,
+    "imgsz": 640,
+    "conf": 0.35,
+    "iou": 0.7,
+    "kpt_count": 7,
+    "per_frame": [
+      {
+        "frame": "frame_00300.jpg",
+        "reference": 8,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00301.jpg",
+        "reference": 8,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00302.jpg",
+        "reference": 8,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00303.jpg",
+        "reference": 9,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00304.jpg",
+        "reference": 9,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00305.jpg",
+        "reference": 8,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00306.jpg",
+        "reference": 9,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00307.jpg",
+        "reference": 7,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00308.jpg",
+        "reference": 8,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00309.jpg",
+        "reference": 9,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00310.jpg",
+        "reference": 9,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00311.jpg",
+        "reference": 8,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00312.jpg",
+        "reference": 8,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00313.jpg",
+        "reference": 9,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00314.jpg",
+        "reference": 7,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00315.jpg",
+        "reference": 7,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00316.jpg",
+        "reference": 7,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00317.jpg",
+        "reference": 7,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00318.jpg",
+        "reference": 9,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00319.jpg",
+        "reference": 10,
+        "student": 0,
+        "matched": 0
+      }
+    ],
+    "label": "G2s_silu_random"
+  },
+  {
+    "student": "/home/eden/ShiXun/project1-1/ai-service/runs/kd/G2_relu_random/weights/best.pt",
+    "reference": "/home/eden/ShiXun/project1-1/ai-service/models/yolov8n-pose.pt",
+    "frames": 20,
+    "reference_dets": 164,
+    "student_dets": 0,
+    "matched": 0,
+    "match_rate": 0.0,
+    "count_ratio": 0.0,
+    "oks_mean": null,
+    "oks50": null,
+    "kpt_l2_norm": null,
+    "posture_pairs": 0,
+    "posture_agree": null,
+    "sleep_pairs": 0,
+    "sleep_agree": null,
+    "imgsz": 640,
+    "conf": 0.35,
+    "iou": 0.7,
+    "kpt_count": 7,
+    "per_frame": [
+      {
+        "frame": "frame_00300.jpg",
+        "reference": 8,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00301.jpg",
+        "reference": 8,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00302.jpg",
+        "reference": 8,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00303.jpg",
+        "reference": 9,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00304.jpg",
+        "reference": 9,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00305.jpg",
+        "reference": 8,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00306.jpg",
+        "reference": 9,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00307.jpg",
+        "reference": 7,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00308.jpg",
+        "reference": 8,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00309.jpg",
+        "reference": 9,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00310.jpg",
+        "reference": 9,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00311.jpg",
+        "reference": 8,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00312.jpg",
+        "reference": 8,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00313.jpg",
+        "reference": 9,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00314.jpg",
+        "reference": 7,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00315.jpg",
+        "reference": 7,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00316.jpg",
+        "reference": 7,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00317.jpg",
+        "reference": 7,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00318.jpg",
+        "reference": 9,
+        "student": 0,
+        "matched": 0
+      },
+      {
+        "frame": "frame_00319.jpg",
+        "reference": 10,
+        "student": 0,
+        "matched": 0
+      }
+    ],
+    "label": "G2_relu_random"
+  }
+]

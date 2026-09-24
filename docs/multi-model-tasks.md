@@ -200,9 +200,13 @@ class BaseTask:
 | `FACE_BACKEND` / `FACE_MIN_SCORE` / `FACE_MASK` | `auto` / 0.6 / 0 | 人脸后端、阈值、是否打码 |
 | `TRACK_BACKEND` / `TRACK_TRACKER` / `TRACK_MIN_HITS` | `builtin` / `bytetrack` / 2 | 跟踪后端与轨迹确认门槛 |
 | `REID_WEIGHTS` / `REID_SIM_THRESHOLD` / `REID_GALLERY_TTL_SEC` | `models/yolo26n-reid.onnx` / 0.70 / 300 | ReID 权重、相似度阈值、底库 TTL |
+| `REID_NUM_THREADS` | 2 | 外观编码器的 CPU 线程数。**别删也别设 0**：默认（物理核数）会让单次编码烧 11 核，见 §9.3 |
+| `DEMO_STREAM_URL` / `DEMO_CAMERA_NAME` | 空 / `本地演示流` | 本地演示源（见 §9.7），留空即关闭 |
 
 依赖：`scipy`（匈牙利匹配，缺失会自动退回贪心）；可选 `mediapipe`（人脸后端）、
 `lap`（ultralytics 跟踪后端必需，已装）。
+ReID 自己建 ORT session（`onnxruntime`），**不再依赖 `ultralytics.trackers.utils.reid`**
+（原因见 §9.3）。
 
 ---
 
@@ -224,3 +228,110 @@ curl -s localhost:18000/api/v1/analysis/cam_01  | python -m json.tool | head -40
 验收标准（与项目既有口径一致）：**决策等价**，不是像素一致。
 跟踪看 `track_id` 是否跨帧稳定；ReID 看同一人的 `global_id` 是否稳定、跨镜是否命中；
 深度看 `persons[].depth_m` 的大小关系是否与画面远近一致。
+
+---
+
+## 9. 2026-09-23 修复与实测（多路真机 + 演示流）
+
+功能本身是好的（`check_tasks.py --all-tasks` 一直全绿），但**接进实时链路、多路并发**
+时暴露出 4 个问题。全部已修，下面是问题、根因与实测数据。
+
+### 9.1 `.env` 里没有多模型配置 → 三项能力一直是关的
+
+`.env.example` 有这一段，但 `.env` 没有，于是 `TASKS_ENABLED` 落到代码默认值
+`pose,track` —— 深度/人脸/ReID 没开。前端只会显示"未启用（在 .env 的 TASKS_ENABLED
+里加上它）"，容易被读成"功能坏了"。
+**已修**：`.env` 补齐整段，`TASKS_ENABLED=pose,track,depth,face,reid`。
+
+### 9.2 ❗上报节流用了一个全局时间戳 → 多路时互相抢配额（真 bug）
+
+`stream_puller._report_analysis_if_due` 原先用单个 `self._last_analysis_report`
+做 5 秒门限，但这个实例被**所有摄像头线程共享**。后果：每 5 秒只有一路能报出去，
+5 路轮一圈 ≈ 25 秒 > 后端 15 秒的过期阈值 → 前端周期性判定 `stale` 并**清空叠加层**。
+（对照：`_last_metrics_report` 用单值是**对的**，因为 metrics 是"全摄像头聚合快照"，
+而 analysis 是"每路一份"，语义不同。）
+
+**已修**：改成 `{camera_id: 时刻}` 按路计时。
+**实测**：5 路结果的 `age` 全部稳定在 0~5 秒内，`stale=false`。
+
+### 9.3 ❗ReID 编码器把整机 CPU 吃到 22 核（真 bug，最严重）
+
+原实现用 `ultralytics.trackers.utils.reid.ReID`，它内部走 `AutoBackend` 建 ORT
+session，**线程数不可控**（默认吃满物理核）。给 224×224 的十几张小图开 24 个线程，
+线程同步开销远大于收益。实测（10 个人框，单次编码）：
+
+| 编码器 | 耗时 | CPU |
+|---|---|---|
+| ultralytics 封装（默认线程） | 115 ms | **10.8 核** |
+| 自建 ORT session（`intra_op=2`） | 80 ms | **1.5 核** |
+
+6 路摄像头并发时前者让 AI 服务常驻 **2147% CPU**（整机负载 30+），后者降到 **247%**
+（其中还包含深度/人脸）。特征余弦相似度 **≥ 0.995**（复制了 ultralytics 的
+`save_one_box(gain=1.02, pad=10)` 裁剪规则，缩放细节差异可忽略）。
+
+**已修**：`tasks/reid.py` 里自己建 session（`_OnnxEncoder`），线程数由
+`REID_NUM_THREADS`（默认 2）控制，提供者选择复用项目既有的 `usable_providers()` 预检。
+顺带去掉了对一个第三方内部 API 的依赖。
+
+### 9.4 ❗两个任务的模型实例不是线程安全的（真 bug，表现为任务随机失败）
+
+每路摄像头一个线程、共享同一个任务实例，而：
+
+* `cv2.FaceDetectorYN` 非线程安全（内部复用输入/输出缓冲）。多路同时进人脸检测时
+  实测报 `OpenCV(5.0.0) dnn/src/net_impl2.cpp:1319: (-215:Assertion failed)
+  buf.shape() == m.shape() in function 'forwardGraph'`，任务直接失败；
+  更隐蔽的是 `setInputSize` 与 `detect` 之间的竞态 —— 不报错，但**框会错位**。
+* ultralytics 的 `model.predict()` 不是纯函数：predictor/args/输入形状都挂在 model
+  对象上，两个线程同时进会互相覆盖中间状态。
+
+**已修**：`FaceTask` / `DepthTask` 各加一把推理锁（锁只包住"设尺寸 + 前向"，
+后处理与编码在锁外）。人脸 0.5fps、深度 1fps，串行化开销可忽略。
+**实测**：修前启动后 1 分钟内必然出现 `任务 face 执行失败`（第 1/10 次…）；
+修后连续运行 0 次失败。
+
+### 9.5 前端阈值比上报间隔还小 → 姿态/跟踪一直显示"数据偏旧"
+
+`TASK_TTL_SECONDS` 里 pose/track 是 3 秒，但结果是**每 5 秒上报一批**的，
+所以 `task_age` 本来就在 0~5 秒抖动 → 状态灯周期性变黄，看着像故障。
+**已修**：阈值改为 8（人脸 12），并在注释里写清"下限是上报间隔 + 自身周期 + 抖动"。
+
+### 9.6 修完之后的实测（6 路 1080p 并发，含演示流）
+
+| 任务 | P50 | P95 | 报错 |
+|---|---|---|---|
+| 姿态 | 0.01 ms（复用主链路结果） | 0.02 | 0 |
+| 跟踪（builtin） | 0.4~1.5 ms | ≤2 | 0 |
+| 深度 | 51~63 ms | ≤77 | 0 |
+| 人脸（yunet） | 122~133 ms | ≤265 | 0 |
+| ReID（onnx, 2 线程） | 40~96 ms | ≤123 | 0 |
+
+* **AI 服务 CPU：247%**（只开 pose/track 时 76%，全开前是 2147%）
+* **主链路反而更健康了**：推理 P50 从 21 ms 降到 **8.6~9.5 ms**，P95 从 45 ms 降到
+  ≤18 ms —— 说明之前的 CPU 争抢确实在拖累姿态推理
+* 多模型结果 `age` 稳定 ≤5 秒，前后端任务面板全部"正常"
+
+### 9.7 没有摄像头时怎么演示：`start_demo_stream.sh`
+
+真机摄像头在 `10.223.11.x` 实训网段，换网段/换机器后不可达（RTSP 554 不通），
+此时整条链路连"第一帧"都拿不到，页面上只有"无流 + 数据过期"。
+用一段本地 mp4 冒充一路摄像头即可（走的是**完全相同的代码路径**：拉流 → 推理 →
+转推 → 上报 → 设备注册，不是特判）：
+
+```bash
+ai-service/start_demo_stream.sh          # ffmpeg 把 output3.mp4 循环推给 ZLM
+                                         # 停止：--stop   查看：--status
+```
+
+配套配置（已在 `.env` 里打开，不需要演示时注释掉这两行即可）：
+
+```bash
+DEMO_STREAM_URL=rtsp://127.0.0.1/live/demo
+DEMO_CAMERA_NAME=本地演示流
+```
+
+实现位置：`stream_puller.CAMERA_LIST` 末尾按 `DEMO_STREAM_URL` 追加一路摄像头；
+`_build_rtsp_url` 支持 `url` 字段直连（拉流与转推共用这一个出口，不会"能拉不能推"）。
+
+> 为什么不用"改 CAMERA_LIST 里某一路的 ip"这种两行做法：那样演示完容易忘记改回来，
+> 而环境变量是显式的、默认关闭的，且能在 `.env` 一处看到当前是不是演示模式。
+

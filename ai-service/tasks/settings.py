@@ -108,6 +108,11 @@ class TaskSettings:
 
     # ---- ReID ----
     reid_weights: str = "models/yolo26n-reid.onnx"
+    # 外观编码器的 CPU 线程数（intra_op）。**不是调优项，是能不能常开的关键**：
+    # onnxruntime 默认按物理核数开线程（本机 24），而 ReID 一次只编码十几个
+    # 224×224 的小图 —— 线程同步开销远大于收益，实测单次调用会烧掉 11 核
+    # （6 路并发时整机 22 核），改成 2 之后同样耗时只占 1.4 核。
+    reid_num_threads: int = 2
     reid_sim_threshold: float = 0.70    # 余弦相似度高于此值认为是同一个人
     reid_gallery_ttl: float = 300.0     # 底库条目多久没出现就清理（秒）
     reid_smooth: float = 0.6            # 同一轨迹内特征平滑系数（0=不平滑）
@@ -199,6 +204,7 @@ def load_settings() -> TaskSettings:
         track_max_lost=_env_float("TRACK_MAX_LOST_SEC", 2.0),
         track_min_hits=_env_int("TRACK_MIN_HITS", 2),
         reid_weights=_env("REID_WEIGHTS", default="models/yolo26n-reid.onnx"),
+        reid_num_threads=_env_int("REID_NUM_THREADS", 2),
         reid_sim_threshold=_env_float("REID_SIM_THRESHOLD", 0.70),
         reid_gallery_ttl=_env_float("REID_GALLERY_TTL_SEC", 300.0),
         reid_smooth=_env_float("REID_SMOOTH", 0.6),
