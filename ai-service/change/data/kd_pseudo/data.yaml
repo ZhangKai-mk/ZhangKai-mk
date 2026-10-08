@@ -1,0 +1,10 @@
+# 由 change/kd/kd_dataset.py 生成（KD 训练用）
+# 框：无标注帧来自 teacher 伪标签；关键点一律 0 0 0（未标注）→ 关键点监督只来自蒸馏
+path: /home/eden/ShiXun/project1-1/ai-service/change/data/kd_pseudo
+train: images/train
+val: images/val
+kpt_shape: [7, 3]
+flip_idx: [0, 2, 1, 4, 3, 6, 5]
+nc: 1
+names:
+  0: person

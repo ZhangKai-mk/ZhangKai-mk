@@ -1,395 +1,349 @@
-"""知识蒸馏实验台 —— 核心：关键点姿态蒸馏损失。
+"""知识蒸馏损失：`KDPoseLoss`（本项目的核心实现）。
 
 ============================================================================
-这个文件是本方案的技术核心，其余文件都只是脚手架
+它做什么
 ============================================================================
-目标是让一个 **7 关键点** 的 student 学会 **17 关键点** teacher 的知识。
-难点只有一个：**teacher 与 student 的输出形状不一样，而且语义上要对齐到"同一个点"**。
+在官方 `v8PoseLoss`（框/分类/关键点/DFL 的 GT 损失）之上，追加三路**响应蒸馏**，
+让 7 点 student 去模仿 17 点 teacher 在**同一张图、同一个锚点网格**上的输出：
 
-B0 探针已经把这件事量清楚了（run `kd/probe.py` 可复现）：
+    kd_box : teacher 的 DFL 分布（64 通道 = 4 边 × 16 档）→ KL 散度
+    kd_cls : teacher 的 person 分数 → 带权 BCE（软标签，保留"不确定度"）
+    kd_kpt : teacher 的关键点分支前 21 通道 → 加权 Smooth-L1 + 置信度 BCE
+    kd_feat: teacher/student 的 P3/P4/P5 特征 → 标准化 MSE（默认关）
 
-    teacher head(raw)  = {boxes(1,64,8400), scores(1,1,8400), kpts(1,51,8400), feats[P3,P4,P5]}
-    student head(raw)  = {boxes(1,64,8400), scores(1,1,8400), kpts(1,21,8400), feats[P3,P4,P5]}
-                          ↑ 完全相同          ↑ 完全相同       ↑ 只有这一段不同(51 vs 21)
+为什么能直接逐元素对齐（B0 探针实测，不是推测）：
+    teacher(raw) = {boxes(1,64,8400), scores(1,1,8400), kpts(1,51,8400), feats[P3,P4,P5]}
+    student(raw) = {boxes(1,64,8400), scores(1,1,8400), kpts(1,21,8400), feats[P3,P4,P5]}
+    锚点已经跨尺度 flatten（8400 = 80²+40²+20²），且两边张量形状逐段一致 ——
+    所以除关键点需要切片外，其余都是"同一位置的同一个量"。
 
-    而且锚点已经跨尺度 flatten 好（8400 = 80² + 40² + 20²），
-    所以蒸馏不需要处理"多尺度拼接顺序"，是**整张量逐元素对齐**。
-
-    关键点段的对应关系：student 第 i 个关键点 = teacher 第 i 个关键点（i < 7），
-    也就是取 teacher 的通道 0:21。这条不是推测 —— 探针做过双变体对照：
-    正确切片时 7 个点落在检测框内 y≈0.07（上半身：鼻/眼/耳/肩），
-    故意取错 21 行（髋/膝/踝）时 y≈0.51（下半身）。
-
-============================================================================
-三项蒸馏损失怎么设计（以及为什么这样设计）
-============================================================================
-① box（DFL 分布）—— KL 散度
-   teacher 的 boxes 不是 4 个坐标，而是 4 个方向 × 16 个 bin 的**距离分布**。
-   所以先 reshape 成 (B,4,16,A)、在 16 个 bin 上做 softmax，再算 KL。
-   ⚠️ 不能在 64 个通道上整体 softmax：那会把 4 个方向的分布混在一起。
-
-② cls（person 分数）—— 带温度的 BCE
-   ├ 用 sigmoid(teacher/T) 作为软目标，学生同样的 logits/T 去逼近，最后乘 T²。
-   └ 为什么需要温度：teacher 的分数很尖，不软化的话"teacher 说这里几乎没人"的
-     那些位置梯度接近 0，学生学不到"哪里不该有峰值"。
-
-③ kpt（关键点）—— 置信度加权的 MSE + conf 的 BCE
-   ├ x,y 用 MSE：teacher 的 x,y 是**未解码的偏移量**，直接对齐是最稳的；
-   ├ 权重用 teacher 的关键点置信度，低于 kpt_conf_min 的点**直接排除**；
-   │  ← 这条是必须的：B0 实测 teacher 在该场景有 26% 的关键点置信度 <0.3，
-   │    不加权就是拿噪声当老师。
-   └ conf 用 BCE 学软目标，让 student 也学会"这个点看不看得见"。
-
-④ feat（可选，默认关）—— neck P3/P4/P5 的 MSE
-   通道数与 student 完全一致（64/128/256），所以**不需要投影层**。
-   ⚠️ 但 teacher 是 SiLU、student 是 ReLU，特征分布本就不同，
-   所以默认会先逐通道标准化再算 MSE（feat_norm），否则这一项会主导整个损失。
-   ⚠️ 另外：ultralytics 官方的 `distill_model=` 做的就是这件事，
-   两者不是"两个独立增益"，别重复计入。
+关键点通道为什么可以切片（同样实测过）：
+    cv4 的输出通道排列是 (K, x, y, conf)，前 21 个通道就是前 7 个关键点。
+    探针里用"正确切片 vs 故意错位（取髋/膝/踝）"做过对照：
+    正确切片的 7 个点平均落在检测框内 y=0.075（上半身），错位切片 y=0.509（下半身），
+    高置信点数 169 vs 41 —— 语义对得上。
 
 ============================================================================
-GT 那一支怎么算（关键设计）
+两个必须守住的细节（不守就会静默训坏）
 ============================================================================
-项目现状：22 张图有框、但**关键点一个都没标**。所以：
-  · GT 只贡献 box / cls 两路（关键点那一支的 GT 损失恒为 0，日志里能看到）；
-  · 无标注帧那一批**完全跳过 GT 损失**（否则会被当成背景负样本，
-    把 teacher 明明检出的人往 0 压 —— 这是本项目最容易踩的隐形坑）。
-
-判断依据是 batch 里图片文件名前缀（`gt_` / `ul_`，见 kd_dataset 的说明），
-由 HomogeneousBatchSampler 保证整批同质。
+1. **teacher 用 eval 模式**：BN 用 running stats，蒸馏目标才稳定；同时直接调
+   `_predict_once` 取 head 原始输出（避开 eval 路径里那次没用的解码）。
+2. **低置信关键点必须掩码**：teacher 在这个场景的关键点置信均值只有 0.63、
+   26% 的点低于 0.3（B0 探针实测）。那些点的坐标就是噪声，按置信度加权 +
+   超过阈值才计算，否则等于把噪声当老师教。
 """
 
 from __future__ import annotations
 
-import math
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional
 
-from kd_config import DistillSpec
+import torch
+import torch.nn.functional as F
 
+from ultralytics.utils.loss import v8PoseLoss
 
-def _tanh_softmax(values, temperature: float):
-    """在最后一维做带温度的 softmax（KL 用）。"""
-    import torch
-
-    return torch.softmax(values / temperature, dim=-1)
+EPS = 1e-9
 
 
-# ⚠️ loss_items 的**键集合必须恒定**：ultralytics 的 trainer 用
-# `self.tloss[k] = (self.tloss[k] * i + v) / (i + 1)` 累加，一旦某个 batch
-# 少了/多了键，就会 KeyError（实测：无标注批没算 GT 项 → 第二个 GT 批直接崩）。
-# 而 validator 更苛刻：它直接 `self.loss[k] += v`，键名必须是**官方原名**
-# （box_loss / pose_loss / …）—— 所以 GT 项不能加自定义前缀，否则验证就会
-# `KeyError: 'box_loss'`。KD 项用 `kd_` 前缀区分。
-_GT_LOSS_KEYS = ("box_loss", "pose_loss", "kobj_loss", "cls_loss", "dfl_loss")
-_KD_LOSS_KEYS = ("kd_box_loss", "kd_cls_loss", "kd_kpt_xy_loss",
-                 "kd_kpt_conf_loss", "kd_feat_loss", "kd_loss")
+class KDPoseLoss(v8PoseLoss):
+    """GT 损失（继承父类）+ 三路响应蒸馏。
 
-
-class KDPoseLoss:
-    """姿态蒸馏损失：官方 v8PoseLoss（GT 项） + 三路蒸馏项。
-
-    为什么用"组合"而不是"重写"：
-        GT 项（含 DFL、TaskAlignedAssigner 正样本匹配、关键点 OKS 加权）
-        是 ultralytics 里最不好复刻的部分，一旦自己实现，训练口径就和官方
-        不可比了（本项目所有结论都建立在"同口径可横比"上）。
-        所以这里只**包一层**：把 GT 项原样转发给官方损失，再补上蒸馏项。
-
-    接口要求（来自 ultralytics 8.4.147 的实测，不是文档）：
-        · 可调用：criterion(preds, batch) -> (loss, loss_items: dict)
-        · loss 支持 .backward()；loss_items 的键会进训练日志
-        · 可选实现 update() 属性 —— trainer 每轮会 hasattr 检查后调用
+    用法（由 train_kd.py 在训练开始前注入，见那个文件里的说明）：
+        model.criterion = KDPoseLoss(model, teacher_model, hyper)
     """
 
-    def __init__(self, student_model, teacher_model, spec: DistillSpec) -> None:
-        import torch
+    def __init__(self, model, teacher, hyper, verbose: bool = True):
+        super().__init__(model)
+        self.teacher = teacher
+        self.hyper = hyper
+        self.verbose = verbose
+        self._reported = False
 
-        self.spec = spec
-        self.student_kpt_channels = self._kpt_channels(student_model)
-        self.student_kpt_count = self.student_kpt_channels // 3
-        self.gt_loss = student_model.init_criterion()   # v8PoseLoss
-
-        self.teacher = teacher_model
-        self.teacher.eval()
-        for parameter in self.teacher.parameters():
-            parameter.requires_grad = False
-
-        # 关键点分支在 raw 输出里的通道索引：每个点占 3 个通道 (x, y, conf)
-        self.kpt_rows = list(range(self.student_kpt_channels))
-
-        # trainer 会检查并调用 criterion.update()（官方损失里是"更新标签缓存"之类）
-        self.updates = 0
-        self._last_teacher_feats: Optional[List[Any]] = None
-
-    # ------------------------------------------------------------------
-    # 工具
-    # ------------------------------------------------------------------
-    @staticmethod
-    def _kpt_channels(model) -> int:
-        """从 Pose 头的关键点分支读出 3K（不依赖 kpt_shape 属性是否存在）。"""
-        for module in reversed(list(model.modules())):
-            cv4 = getattr(module, "cv4", None)
-            if cv4 is None or not len(cv4):
-                continue
-            head = cv4[0][-1] if hasattr(cv4[0], "__getitem__") else None
-            channels = getattr(head, "out_channels", None)
-            if channels:
-                return int(channels)
-        raise RuntimeError("找不到关键点分支（cv4）—— 这个 student 不是姿态模型？")
-
-    @staticmethod
-    def _raw_head_dict(output):
-        """把 head 的输出统一成 dict。
-
-        training 模式返回 dict；eval 模式返回 (decoded, dict) 或 (decoded, list)；
-        导出后返回单张量。蒸馏只在 raw dict 上有意义（解码后的张量没有 DFL 分布）。
-        """
-        if isinstance(output, dict):
-            return output
-        if isinstance(output, (tuple, list)):
-            for item in output:
-                if isinstance(item, dict):
-                    return item
-        raise RuntimeError(
-            f"拿不到 head 的 raw dict（实际是 {type(output).__name__}）——"
-            "teacher 必须用 eval 模式前向（此时 dict 在元组的第二个位置）"
-        )
-
-    @staticmethod
-    def _has_gt(batch) -> bool:
-        """这一批是不是「有真标签」的批（由文件名前缀判断，见 kd_dataset）。
-
-        判据放在这里而不是 sampler 里，是因为 batch 里只有文件名能带回这个信息
-        （ultralytics 的 collate_fn 只搬运已知的键，自定义字段会被丢掉）。
-
-        混着出现时**直接报错**而不是猜：HomogeneousBatchSampler 本该保证同质，
-        一旦混了说明采样器或数据集结构出了问题，静默处理会把实验结论带偏。
-        """
-        from pathlib import Path
-
-        from kd_dataset import GT_PREFIX, UL_PREFIX
-
-        files = batch.get("im_file")
-        if files is None:
-            return True     # 拿不到文件名时按「有 GT」处理：宁可多算 GT，不静默漏算
-        if isinstance(files, str):
-            files = [files]
-        names = [Path(str(item)).name for item in files]
-        n_gt = sum(1 for name in names if name.startswith(GT_PREFIX))
-        n_ul = sum(1 for name in names if name.startswith(UL_PREFIX))
-        if n_gt and n_ul:
-            raise RuntimeError(
-                f"同一个 batch 里同时出现了 GT 图与无标注帧（{n_gt} vs {n_ul}）："
-                f"示例 {names[:3]}。HomogeneousBatchSampler 没有生效 ——"
-                "必须修好再跑，否则无标注帧会被当成背景负样本、把蒸馏的反向拉平"
-            )
-        if n_gt == 0 and n_ul == 0:
-            # 既没有 gt_ 也没有 ul_ 前缀：这是**验证集**（原数据集的 val，文件名无前缀）。
-            # 它全部是带真标签的图，必须按"有 GT"处理，否则验证时关键点/框损失会全 0。
-            return True
-        return n_gt > 0
-
-    # ------------------------------------------------------------------
-    # 蒸馏项
-    # ------------------------------------------------------------------
-    def _box_kd(self, teacher: Dict[str, Any], student: Dict[str, Any]):
-        """DFL 距离分布上的 KL 散度（按 16 个 bin 归一化，不能整体 softmax）。"""
-        import torch
-        import torch.nn.functional as F
-
-        t_box = teacher.get("boxes")
-        s_box = student.get("boxes")
-        if t_box is None or s_box is None or t_box.shape != s_box.shape:
-            return None
-        batch, channels, anchors = s_box.shape
-        reg_max = getattr(self.gt_loss, "reg_max", None) or (channels // 4)
-        if channels != reg_max * 4:
-            return None
-        temperature = max(self.spec.temperature, 1e-6)
-        t = t_box.view(batch, 4, reg_max, anchors)
-        s = s_box.view(batch, 4, reg_max, anchors)
-        # ⚠️ 归一化必须除以「每个样本的方向×bin 数（4*reg_max）」而不能用 batchmean：
-        # batchmean 只除以 batch，元素总数是 batch*4*reg_max*anchors（640 输入下
-        # anchors=8400），实测会得到 3.8e4 这种量级，直接把其它损失项压没。
-        loss = F.kl_div(
-            F.log_softmax(s / temperature, dim=2),
-            F.softmax(t / temperature, dim=2),
-            reduction="sum",
-        ) / (batch * 4 * anchors)
-        return loss * (temperature ** 2)
-
-    def _cls_kd(self, teacher: Dict[str, Any], student: Dict[str, Any]):
-        """person 分数的软目标 BCE（带温度）。"""
-        import torch.nn.functional as F
-
-        t_cls = teacher.get("scores")
-        s_cls = student.get("scores")
-        if t_cls is None or s_cls is None or t_cls.shape != s_cls.shape:
-            return None
-        temperature = max(self.spec.temperature, 1e-6)
-        target = (t_cls / temperature).sigmoid()
-        loss = F.binary_cross_entropy_with_logits(s_cls / temperature, target)
-        return loss * (temperature ** 2)
-
-    def _kpt_kd(self, teacher: Dict[str, Any], student: Dict[str, Any]):
-        """关键点：student 通道 0:3K ← teacher 通道 0:3K（即前 K 个点）。
-
-        x,y 用**置信度加权**的 MSE（低置信点直接排除，B0 实测 26% 的点 <0.3），
-        conf 用 BCE 学软目标。
-        """
-        import torch
-        import torch.nn.functional as F
-
-        t_kpt = teacher.get("kpts")
-        s_kpt = student.get("kpts")
-        if t_kpt is None or s_kpt is None:
-            return None
-        channels = self.student_kpt_channels
-        if t_kpt.shape[1] < channels or s_kpt.shape[1] < channels:
-            return None
-
-        t = t_kpt[:, :channels]     # 前 K 个关键点（通道顺序是 (x, y, conf) 交替）
-        s = s_kpt[:, :channels]
-
-        t_conf_logits = t[:, 2::3]
-        s_conf_logits = s[:, 2::3]
-        teacher_conf = t_conf_logits.sigmoid().detach()
-
-        weight = teacher_conf.clamp(min=0.0)
-        weight = torch.where(weight >= self.spec.kpt_conf_min, weight,
-                             torch.zeros_like(weight))
-        weight = weight.unsqueeze(2).expand(-1, -1, 2, -1).reshape(t.shape[0], channels // 3 * 2, -1)
-
-        t_xy = t[:, [index for index in range(channels) if index % 3 != 2]]
-        s_xy = s[:, [index for index in range(channels) if index % 3 != 2]]
-        denominator = weight.sum().clamp(min=1e-6)
-        xy_loss = ((s_xy - t_xy.detach()) ** 2 * weight).sum() / denominator
-
-        conf_target = teacher_conf
-        conf_loss = F.binary_cross_entropy_with_logits(s_conf_logits, conf_target.detach())
-        return xy_loss, conf_loss
-
-    @staticmethod
-    def _feat_kd(teacher: Dict[str, Any], student: Dict[str, Any], *, normalize: bool):
-        """neck P3/P4/P5 特征 MSE（通道一致，无需投影层）。"""
-        import torch
-        import torch.nn.functional as F
-
-        t_feats = teacher.get("feats")
-        s_feats = student.get("feats")
-        if not t_feats or not s_feats or len(t_feats) != len(s_feats):
-            return None
-        total = None
-        for t_feat, s_feat in zip(t_feats, s_feats):
-            if t_feat.shape != s_feat.shape:
-                continue
-            if normalize:
-                # teacher(SiLU) 与 student(ReLU) 的特征分布不同，不归一化会让这一项主导损失
-                t_norm = (t_feat - t_feat.mean(dim=(2, 3), keepdim=True)) / (
-                    t_feat.std(dim=(2, 3), keepdim=True) + 1e-6)
-                s_norm = (s_feat - s_feat.mean(dim=(2, 3), keepdim=True)) / (
-                    s_feat.std(dim=(2, 3), keepdim=True) + 1e-6)
-            else:
-                t_norm, s_norm = t_feat, s_feat
-            term = F.mse_loss(s_norm, t_norm.detach())
-            total = term if total is None else total + term
-        return total
+        # 蒸馏项的日志名（会作为一列出现在 ultralytics 的训练进度表里）
+        self.kd_names = ("kd_box", "kd_cls", "kd_kxy", "kd_kcf")
+        if hyper.w_feat > 0:
+            self.kd_names = (*self.kd_names, "kd_feat")
 
     # ------------------------------------------------------------------
     # 主入口
     # ------------------------------------------------------------------
-    def __call__(self, preds, batch) -> Tuple[Any, Dict[str, Any]]:
-        import torch
+    def loss(self, preds: Dict[str, torch.Tensor], batch: Dict[str, Any]):
+        """返回 (loss 向量, loss_items 字典)。
 
-        if isinstance(preds, (tuple, list)) and not isinstance(preds, dict):
-            # trainer 在部分路径下会传 (decoded, raw)；统一取 raw dict
-            preds = self._raw_head_dict(preds)
+        与父类的唯一差别：在最后拼上一维"蒸馏损失"，并把各项写进 loss_items
+        （键名会进训练日志，所以每轮都能看到三路蒸馏各自在降还是在涨）。
+        """
+        gt_loss, gt_items = super().loss(preds, batch)
+        gt_loss, gt_items = self._silence_kobj_loss(batch, gt_loss, gt_items)
 
-        has_gt = self._has_gt(batch)
-        device = batch["img"].device
-        zero = torch.zeros(1, device=device)
+        images = batch["img"]
+        teacher_preds = self._teacher_forward(images)
+        parts = self._distill(preds, teacher_preds)
 
-        # 先把所有可能的键填 0，再把真实值覆盖进去 —— 保证键集合恒定（见 _GT_LOSS_KEYS 注释）
-        items: Dict[str, Any] = {key: zero.detach() for key in _GT_LOSS_KEYS}
-        items.update({key: zero.detach() for key in _KD_LOSS_KEYS})
-        items["has_gt"] = torch.tensor(float(has_gt), device=device)
+        # kd_kxy / kd_kcf 同属关键点蒸馏，共用 w_kpt
+        weights = {"kd_box": self.hyper.w_box, "kd_cls": self.hyper.w_cls,
+                   "kd_kxy": self.hyper.w_kpt, "kd_kcf": self.hyper.w_kpt,
+                   "kd_feat": self.hyper.w_feat}
+        total = torch.zeros((), device=images.device, dtype=gt_loss.dtype)
+        for name, value in parts.items():
+            weight = weights.get(name, 0.0)
+            if weight:
+                total = total + value * float(weight)
 
-        # ---- GT 项：只有「有真标签的批」才算 ----
-        if has_gt:
-            gt_loss, gt_items = self.gt_loss(preds, batch)
-            gt_loss = gt_loss.sum() if isinstance(gt_loss, torch.Tensor) and gt_loss.dim() else gt_loss
-            if gt_items:
-                unknown = set(gt_items) - set(_GT_LOSS_KEYS)
-                if unknown:
-                    # 不静默：键名对不上会让日志里少项，看起来像「没算」
-                    print(f"[KD] ⚠️ 官方损失多出了未知项 {sorted(unknown)}；"
-                          f"如果你升级了 ultralytics，请同步 _GT_LOSS_KEYS")
-                items.update(gt_items)
-        else:
-            gt_loss = zero
+        if not self._reported and self.verbose:
+            self._report(preds, teacher_preds, parts)
+            self._reported = True
 
-        # ---- teacher 前向（同一张增强后的图，锚点天然对齐）----
-        # 全部蒸馏权重都为 0 时（例如 gt_only 对照）不必前向 teacher：
-        # 白花 30% 的时间，而且会让「纯 GT 训练」这个对照组失去"完全等同官方训练"的意义
-        kd_enabled = any(value > 0 for value in (
-            self.spec.box_weight, self.spec.cls_weight,
-            self.spec.kpt_weight, self.spec.feat_weight,
-        ))
-        teacher_out = None
-        if kd_enabled:
-            with torch.no_grad():
-                teacher_out = self._raw_head_dict(self.teacher(batch["img"]))
-        student_out = preds
+        # 与父类同口径：GT 项已经乘过 batch_size，蒸馏项也要乘，
+        # 否则 batch 大小一变，两项的相对权重就跟着变（这是很难发现的静默偏差）。
+        loss = torch.cat([gt_loss, (total * images.shape[0]).view(1)])
+        items = {**gt_items, **{name: value.detach() for name, value in parts.items()}}
+        return loss, items
 
-        kd_total = torch.zeros(1, device=device)
-        pieces: Dict[str, Any] = {}
+    # ------------------------------------------------------------------
+    # kobj_loss 的屏蔽（实测踩过、且很隐蔽）
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _keypoints_unlabeled(batch: Dict[str, Any]) -> bool:
+        keypoints = batch.get("keypoints")
+        if keypoints is None or keypoints.numel() == 0:
+            return False
+        return bool(float(keypoints[..., 2].abs().sum()) == 0)
 
-        if teacher_out is not None and self.spec.box_weight > 0:
-            value = self._box_kd(teacher_out, student_out)
+    def _silence_kobj_loss(self, batch, gt_loss, gt_items):
+        """当 batch 里关键点全未标注（v=0）时，把 kobj_loss 置零。
+
+        父类 `v8PoseLoss` 的 kobj_loss = `bce_pose(pred_kpts[...,2], kpt_mask)`，
+        而 `kpt_mask = gt_kpt[...,2] != 0`。我们的数据集里 7 个点全是 `0 0 0`，
+        于是 kpt_mask 全为 False —— 这项就变成“把预测的关键点置信度全部拉到 0”。
+        它和蒸馏目标（学 teacher 的置信度）方向完全相反，且权重不小，
+        实测后果是：学生能检出人，但所有关键点 conf 都 < 0.3，
+        关键点误差 / OKS / 睡岗一致率 全部测不出数据（第一版就踩了这个坑）。
+
+        注意先 `.clone()`：父类返回的 `gt_loss` 可能是内部张量的视图，
+        直接改会污染父类的状态。
+        """
+        if not self._keypoints_unlabeled(batch):
+            return gt_loss, gt_items
+        gt_loss = gt_loss.clone()
+        gt_loss[2] = 0  # 顺序是 (box, pose, kobj, cls, dfl)
+        gt_items = dict(gt_items)
+        if "kobj_loss" in gt_items:
+            gt_items["kobj_loss"] = torch.zeros_like(gt_items["kobj_loss"])
+        return gt_loss, gt_items
+
+    # ------------------------------------------------------------------
+    # teacher 前向
+    # ------------------------------------------------------------------
+    def _teacher_forward(self, images: torch.Tensor) -> Dict[str, torch.Tensor]:
+        """取 teacher 的 head 原始输出。
+
+        直接调 `_predict_once`（逐层前向到 head），而不是 `teacher(images)`：
+        后者在 eval 模式下还会走一遍 `_inference` 把输出解码成 [1,56,8400]，
+        对我们完全没用，白花时间。返回的仍是同一个 dict（boxes/scores/kpts/feats）。
+        """
+        with torch.no_grad():
+            predict_once = getattr(self.teacher, "_predict_once", None)
+            if predict_once is not None:
+                raw = predict_once(images)
+            else:  # 兜底：老版本走标准前向 + parse_output
+                raw = self.parse_output(self.teacher(images))
+        if isinstance(raw, tuple):  # 万一拿到 (y, dict)
+            raw = raw[1]
+        if not isinstance(raw, dict):
+            raise TypeError(f"teacher 输出应是 dict（boxes/scores/kpts/feats），实际是 {type(raw).__name__}")
+        return raw
+
+    # ------------------------------------------------------------------
+    # 三路蒸馏
+    # ------------------------------------------------------------------
+    def _distill(self, preds: Dict[str, torch.Tensor],
+                 teacher_preds: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
+        parts: Dict[str, torch.Tensor] = {}
+        student_dev = preds["boxes"].device
+
+        if self.hyper.w_box > 0:
+            parts["kd_box"] = self._kd_box(preds, teacher_preds)
+        if self.hyper.w_cls > 0:
+            parts["kd_cls"] = self._kd_cls(preds, teacher_preds)
+        if self.hyper.w_kpt > 0:
+            kd_xy, kd_conf = self._kd_kpt(preds, teacher_preds)
+            parts["kd_kxy"] = kd_xy
+            parts["kd_kcf"] = kd_conf
+        if self.hyper.w_feat > 0:
+            value = self._kd_feat(preds, teacher_preds)
             if value is not None:
-                pieces["kd_box_loss"] = value
-                kd_total = kd_total + value * self.spec.box_weight
-        if teacher_out is not None and self.spec.cls_weight > 0:
-            value = self._cls_kd(teacher_out, student_out)
-            if value is not None:
-                pieces["kd_cls_loss"] = value
-                kd_total = kd_total + value * self.spec.cls_weight
-        if teacher_out is not None and self.spec.kpt_weight > 0:
-            value = self._kpt_kd(teacher_out, student_out)
-            if value is not None and isinstance(value, tuple):
-                xy_loss, conf_loss = value
-                pieces["kd_kpt_xy_loss"] = xy_loss
-                pieces["kd_kpt_conf_loss"] = conf_loss
-                kd_total = kd_total + (xy_loss + conf_loss) * self.spec.kpt_weight
-        if teacher_out is not None and self.spec.feat_weight > 0:
-            value = self._feat_kd(teacher_out, student_out, normalize=self.spec.feat_norm)
-            if value is not None:
-                pieces["kd_feat_loss"] = value
-                kd_total = kd_total + value * self.spec.feat_weight
+                parts["kd_feat"] = value
 
-        items.update({key: value.detach() for key, value in pieces.items()})
-        items["kd_loss"] = kd_total.detach()
+        # 保证所有项都在同一设备/同一 dtype 上（否则拼 loss 时会报设备不一致）
+        return {name: value.to(student_dev).float() for name, value in parts.items()}
 
-        # ⚠️ 量级对齐：官方 v8PoseLoss 返回的是 `loss * batch_size`（见 ultralytics
-        # nn/tasks.py 的 v8DetectionLoss），所以这里也乘同一个系数，
-        # 否则蒸馏项会被 GT 项压到看不见（实测很容易漏掉这一点）。
-        # 官方的 DistillationModel 也是这么做的。
-        batch_size = int(batch["img"].shape[0])
-        total = gt_loss * self.spec.gt_weight + kd_total * batch_size
+    def _score_weight(self, teacher_preds: Dict[str, torch.Tensor]) -> torch.Tensor:
+        """用 teacher 的 person 分数当权重（沿用官方蒸馏 loss_sl2 的思路）。
 
-        if not total.requires_grad:
-            # 这一批既没有 GT 也没有蒸馏项（典型场景："纯 GT"对照遇到无标注批）。
-            # 直接返回常数会让 trainer 的 `.backward()` 抛
-            #   RuntimeError: element 0 of tensors does not require grad and does not have a grad_fn
-            # 接一个系数为 0 的学生输出项即可保持计算图连通，而且不产生任何梯度。
-            anchor = None
-            for value in student_out.values():
-                anchor = value[0] if isinstance(value, (list, tuple)) else value
-                if hasattr(anchor, "sum"):
-                    break
-            if anchor is not None:
-                total = total + 0.0 * anchor.sum()
-        return total, items
+        直觉：teacher 认为"这里有人"的锚点才值得学；背景锚点上 teacher 也只会
+        输出接近 0 的东西，把它们的蒸馏项算进来等于让背景噪声稀释前景信号。
+        """
+        return torch.sigmoid(teacher_preds["scores"].float()).squeeze(1)  # (B, A)
 
-    # trainer 每轮会调用（官方损失里用于更新标签缓存），这里只是计数
-    def update(self) -> None:
-        self.updates += 1
+    def _kd_box(self, preds, teacher_preds) -> torch.Tensor:
+        """DFL 分布蒸馏（KL，带温度）。
+
+        boxes 是 64 通道 = 4 条边 × 16 个 bin 的**未归一化 logits**，
+        所以要先 reshape 成 (B, A, 4, 16) 再在最后一维做 softmax。
+        """
+        student = preds["boxes"].float()
+        teacher = teacher_preds["boxes"].float()
+        batch, channels, anchors = student.shape
+        reg_max = self.reg_max
+        if channels != reg_max * 4 or teacher.shape != student.shape:
+            # 形状对不上就跳过（不同结构 teacher 时会发生），并让调用方在日志里看到
+            return torch.zeros((), device=student.device)
+
+        student = student.view(batch, 4, reg_max, anchors).permute(0, 3, 1, 2)  # (B, A, 4, 16)
+        teacher = teacher.view(batch, 4, reg_max, anchors).permute(0, 3, 1, 2)
+
+        temperature = self.hyper.temperature
+        kl = F.kl_div(
+            F.log_softmax(student / temperature, dim=-1),
+            F.softmax(teacher / temperature, dim=-1),
+            reduction="none",
+        ).sum(-1)  # (B, A, 4)
+
+        weight = self._score_weight(teacher_preds).unsqueeze(-1)  # (B, A, 1)
+        numerator = (kl * weight).sum()
+        denominator = weight.sum() * kl.shape[-1] + EPS
+        # ×T² 是 Hinton 蒸馏的标准做法：补偿软化后梯度的尺度变化
+        return numerator / denominator * (temperature ** 2)
+
+    def _kd_cls(self, preds, teacher_preds) -> torch.Tensor:
+        """person 分数蒸馏（软标签 + focal 式加权）。
+
+        用 `binary_cross_entropy_with_logits(student/T, sigmoid(teacher/T))`：
+        目标是 teacher 的**软概率**而不是 0/1，这正是"蒸馏"与"伪标签"的区别 ——
+        teacher 说 0.7 的锚点，student 学到的是"偏正但不确定"，而不是被硬压成 1。
+        """
+        student = preds["scores"].float()
+        teacher = teacher_preds["scores"].float()
+        if student.shape != teacher.shape:
+            return torch.zeros((), device=student.device)
+
+        temperature = self.hyper.temperature
+        teacher_prob = torch.sigmoid(teacher / temperature)
+        per_anchor = F.binary_cross_entropy_with_logits(
+            student / temperature, teacher_prob, reduction="none"
+        )
+        weight = teacher_prob ** float(self.hyper.cls_gamma)
+        return (per_anchor * weight).sum() / (weight.sum() + EPS) * (temperature ** 2)
+
+    def _kd_kpt(self, preds, teacher_preds):
+        """关键点蒸馏：teacher 的 3K 通道里取前 3K_student 个通道。
+
+        通道排列是 (K, x, y, conf)，所以切片边界就是 3×K_student ——
+        与权重迁移里的"按关键点行切片"是同一套语义（B0 探针已验证）。
+
+        返回两项而不是一项，是为了在训练日志里能分辨"是坐标没学会还是置信度没学会"：
+            kd_kxy —— 关键点坐标（Smooth-L1，按 teacher 置信度加权）
+            kd_kcf —— 关键点置信度（BCE，只在高置信点上计算）
+        """
+        student = preds["kpts"].float()
+        teacher = teacher_preds["kpts"].float()
+        student_count, dims = int(self.kpt_shape[0]), int(self.kpt_shape[1])
+        need = student_count * dims
+        if student.shape[1] < need or teacher.shape[1] < need or dims != 3:
+            return torch.zeros((), device=student.device)
+
+        batch, _channels, anchors = student.shape
+        student = student.view(batch, student_count, dims, anchors)
+        teacher = teacher[:, :need].view(batch, student_count, dims, anchors)
+
+        student_xy, teacher_xy = student[:, :, :2], teacher[:, :, :2]
+        student_conf, teacher_conf_logit = student[:, :, 2], teacher[:, :, 2]
+
+        teacher_conf = torch.sigmoid(teacher_conf_logit)
+        # 坐标只在“teacher 认为这里有真点”的锚点上有意义，所以这里要掩码 + 置信度加权
+        mask = (teacher_conf > float(self.hyper.conf_min)).float()
+        weight = teacher_conf * mask
+        weight_sum = weight.sum() + EPS
+
+        xy_loss = F.smooth_l1_loss(student_xy, teacher_xy, reduction="none").sum(2)  # (B, K, A)
+        kd_xy = (xy_loss * weight).sum() / weight_sum
+
+        # 置信度蒸馏的权重设计（这里调了三轮才对，两个错误方向都踩过）：
+        #   ① 只在高置信点(teacher_conf>0.3)上算 → 只教"该高的要高"，
+        #      从没教过"背景要压低"，学生的 conf 到处是中等值；
+        #   ② 全锚点等权算 → 背景锚点约 8300 个、前景只有几十个，
+        #      背景项把学生的 conf 整体压到 0 附近，判定函数(conf>=0.3)直接判全不可见。
+        # 正解是**前景/背景平衡加权**：前景（含弱前景，阈值放宽到 0.05）权重 10、
+        # 背景权重 0.1 —— 两边总权重同量级，既学会"该高的高"，也学会"该低的低"。
+        weak_foreground = (teacher_conf > 0.05).float()
+        anchor_weight = 0.1 + 9.9 * weak_foreground
+        conf_loss = F.binary_cross_entropy_with_logits(student_conf, teacher_conf, reduction="none")
+        kd_conf = (conf_loss * anchor_weight).sum() / (anchor_weight.sum() + EPS)
+
+        return kd_xy, kd_conf
+
+    def _kd_feat(self, preds, teacher_preds) -> Optional[torch.Tensor]:
+        """特征蒸馏（默认关）。
+
+        两边通道一致时可以逐元素比（本项目 teacher=student=yolov8n 系，实测通道
+        64/128/256 完全一致，不需要投影层）。
+
+        ⚠️ 必须先逐通道标准化：teacher 是 SiLU、student 可能是 ReLU，激活不同会让
+        特征的整体尺度/分布错位，直接 MSE 会让这一项主导整个 loss 把 student 拽坏。
+        """
+        student_feats = preds.get("feats")
+        teacher_feats = teacher_preds.get("feats")
+        if not student_feats or not teacher_feats:
+            return None
+
+        total = torch.zeros((), device=preds["boxes"].device)
+        counted = 0
+        for student_feat, teacher_feat in zip(student_feats, teacher_feats):
+            if student_feat.shape != teacher_feat.shape:
+                continue
+            student_feat = student_feat.float()
+            teacher_feat = teacher_feat.float()
+            if self.hyper.feat_norm:
+                student_feat = (student_feat - student_feat.mean((2, 3), keepdim=True)) / (
+                    student_feat.std((2, 3), keepdim=True) + 1e-6)
+                teacher_feat = (teacher_feat - teacher_feat.mean((2, 3), keepdim=True)) / (
+                    teacher_feat.std((2, 3), keepdim=True) + 1e-6)
+            total = total + F.mse_loss(student_feat, teacher_feat) * 0.5
+            counted += 1
+        return total / counted if counted else None
+
+    # ------------------------------------------------------------------
+    def _report(self, preds, teacher_preds, parts) -> None:
+        """第一次调用时打印一次对齐信息，方便确认"蒸馏真的接上了"。"""
+        def shape_of(value):
+            if isinstance(value, torch.Tensor):
+                return tuple(value.shape)
+            if isinstance(value, (list, tuple)) and value and isinstance(value[0], torch.Tensor):
+                return [tuple(item.shape) for item in value]
+            return type(value).__name__
+
+        print("[KDPoseLoss] 蒸馏已接入")
+        for key in ("boxes", "scores", "kpts", "feats"):
+            if key in preds and key in teacher_preds:
+                print(f"    {key:7s} student {shape_of(preds[key])}  ←  teacher {shape_of(teacher_preds[key])}")
+        print(f"    超参 {self.hyper.describe()}")
+        # 必须 detach 再取标量：这些张量带 grad_fn，直接 float() 会触发
+        # "Converting a tensor with requires_grad=True to a scalar" 警告
+        print("    首批蒸馏损失：" + ", ".join(
+            f"{name}={float(value.detach()):.4f}" for name, value in parts.items()))
+
+
+def build_teacher(weights: str, device: torch.device):
+    """加载并冻结 teacher。
+
+    用 `_predict_once` 取输出，所以 teacher 必须处于 eval 模式：
+    BN 用 running stats，蒸馏目标才是一次确定的、不随 batch 波动的函数。
+    """
+    from ultralytics import YOLO
+
+    teacher = YOLO(str(weights)).model
+    teacher.eval()
+    for parameter in teacher.parameters():
+        parameter.requires_grad = False
+    return teacher.to(device)

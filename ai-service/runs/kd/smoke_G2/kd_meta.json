@@ -1,0 +1,72 @@
+{
+  "experiment": "G2_relu_random_kd",
+  "run_name": "smoke_G2",
+  "mode": "kd",
+  "activation": "relu",
+  "init": "random",
+  "hyper": {
+    "temperature": 4.0,
+    "w_box": 1.0,
+    "w_cls": 1.0,
+    "w_kpt": 2.0,
+    "w_feat": 0.0,
+    "conf_min": 0.3,
+    "cls_gamma": 1.0,
+    "feat_norm": true
+  },
+  "epochs": 1,
+  "imgsz": 320,
+  "batch": 4,
+  "lr0": 0.005,
+  "amp": false,
+  "teacher": "/home/eden/ShiXun/project1-1/ai-service/models/yolov8n-pose.pt",
+  "data": "/home/eden/ShiXun/project1-1/ai-service/change/data/kd_pseudo/data.yaml",
+  "transfer": null,
+  "checks": {
+    "best_exists": true,
+    "activation": {
+      "ReLU": 63,
+      "SiLU": 0
+    },
+    "kpt_shape": [
+      7,
+      3
+    ],
+    "activation_ok": true
+  },
+  "exported": null,
+  "run_dir": "/home/eden/ShiXun/project1-1/ai-service/runs/kd/smoke_G2",
+  "elapsed_sec": 8.3,
+  "final_metrics": {
+    "epoch": "1",
+    "time": "5.47528",
+    "train/box_loss": "5.82515",
+    "train/pose_loss": "0",
+    "train/kobj_loss": "0.66786",
+    "train/cls_loss": "5.44256",
+    "train/dfl_loss": "3.99003",
+    "train/kd_box": "8.6696",
+    "train/kd_cls": "8.5179",
+    "train/kd_kpt": "1.30479",
+    "metrics/precision(B)": "0",
+    "metrics/recall(B)": "0",
+    "metrics/mAP50(B)": "0",
+    "metrics/mAP50-95(B)": "0",
+    "metrics/precision(P)": "0",
+    "metrics/recall(P)": "0",
+    "metrics/mAP50(P)": "0",
+    "metrics/mAP50-95(P)": "0",
+    "val/box_loss": "2.4475",
+    "val/pose_loss": "0",
+    "val/kobj_loss": "0.7005",
+    "val/cls_loss": "4.36284",
+    "val/dfl_loss": "4.141",
+    "val/kd_box": "0",
+    "val/kd_cls": "0",
+    "val/kd_kpt": "0",
+    "lr/pg0": "0.005",
+    "lr/pg1": "0.005",
+    "lr/pg2": "0.005"
+  },
+  "note": "7点+ReLU、随机初始化、只用 KD（框来自 teacher 伪标签，关键点 100% 来自 KD）"
+}

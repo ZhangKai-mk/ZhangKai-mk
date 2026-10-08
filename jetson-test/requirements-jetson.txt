@@ -1,0 +1,72 @@
+# Jetson 板端依赖（JetPack 5.1.x = Ubuntu 20.04 / Python 3.8）
+#
+#     python3 -m pip install --user -i https://pypi.tuna.tsinghua.edu.cn/simple \
+#         -r requirements-jetson.txt
+#
+# ⚠️ 为什么用 `python3 -m pip --user` 而不是 `sudo pip3`：
+#    板上 /usr/lib/python3/dist-packages 里是 apt 管的包（numpy 1.17.4、cv2 4.2.0），
+#    用 sudo pip 覆盖它们会把系统 Python 搞乱（JetPack 很多工具依赖它）。
+#    --user 装到 ~/.local/，优先级高于 apt 的目录，而且删起来干净：
+#        rm -rf ~/.local/lib/python3.8/site-packages/onnxruntime*
+# ⚠️ 为什么要升 numpy（apt 自带 1.17.4，太老）：
+#    onnxruntime 要求 numpy>=1.21.6。实测 1.21.6~1.24.4 的 cp38+aarch64 wheel
+#    都带着老标签 manylinux2014_aarch64，所以**不需要升级 pip 就能装到 1.24.4**。
+#    1.17→1.24 是"按老版编译、跑在新版上"，方向是兼容的（apt 的 cv2 4.2.0 不受影响）；
+#    反过来，升到 numpy 2.x 会把 cv2 弄坏 —— 所以版本锁 <2。
+# ============================================================================
+# 三条硬约束（踩过再改就晚了）
+# ============================================================================
+# 1. **不要装 torch / ultralytics。**
+#    板端跑的是 ONNX（onnxruntime）和 TensorRT 引擎，两者都不需要 torch。
+#    而 PyPI 上的 aarch64 torch 不带 CUDA（装了也开不了 GPU），却要白占几 GB
+#    磁盘和内存 —— 8GB 的 Xavier NX 上这是致命的。
+#    只有两种情况下才需要它：① 要跑 depth 任务（本项目 depth 只有 .pt 实现）
+#    ② 要在板上做训练/预标注（不建议）。
+#
+# 2. **onnxruntime 有“版本天花板”，而且是被 pip 版本卡的**（实测确认）：
+#    · 1.16.3 的 aarch64 wheel 带着老标签 `manylinux2014_aarch64` → 任何 pip 都能装
+#    · 1.17.0~1.18.1 换成了 PEP 600 的 `manylinux_2_27/2_28_aarch64`（不再带老别名）
+#      → **pip < 20.3 不认识这个标签**，会当成“不适用于本机”而跳过
+#    · 1.19.0+ 根本没有 aarch64 wheel（也不再支持 Python 3.8）
+#    JetPack 5.1.x / Ubuntu 20.04 自带的 pip 是 20.0.2 → 于是只能看到 ≤1.16.3，
+#    报 `Could not find a version that satisfies the requirement onnxruntime`。
+#    解决：先 `pip3 install -U pip`（升到 24.x），就能装到 1.18.1；
+#    不想动 pip 就一直用 1.16.3（本项目要的 quantization / transformers.float16 都有）。
+#
+# 3. **OpenCV 用 apt 的 python3-opencv，不要 pip 装 opencv-python。**
+#    aarch64 通常没有官方 wheel（会现场编译几十分钟且大概率失败）；
+#    而 JetPack 自带的 python3-opencv **带 GStreamer + CUDA**，
+#    正是后面做 NVDEC 硬解要用的那套。
+#        sudo apt install python3-opencv python3-numpy
+# ============================================================================
+
+# 推理（ONNX 兜底路线）
+#   ⚠️ 为什么下界是 1.16 而不是 1.18：见文件头第 2 条 —— 板子上的老 pip
+#      看不到 1.17/1.18 的 PEP 600 标签，写 >=1.18 会直接装不上。
+#   ⚠️ 为什么上界是 <1.19：1.19 起没有 aarch64 wheel，1.19+ 也已放弃 Python 3.8。
+#   想拿到 1.18.1（略快、bug 更少）：先 pip3 install -U pip 再装本文件。
+onnxruntime>=1.16,<1.19
+
+# 量化（INT8 动态/静态量化、读 ONNX 结构）
+onnx>=1.15
+
+# 数值计算：锁 <2，numpy 2.x 与板上的 OpenCV/onnxruntime 生态兼容性差
+numpy>=1.21,<2
+
+# 向后端上报（AI 服务用；只跑量化测试可以不装）
+requests>=2.29
+
+# ---------------------------------------------------------------------------
+# 如果 pip 太老（<20.3），上面只能装到 onnxruntime 1.16.3。想用 1.17/1.18：
+#     pip3 -V                  # 先看一眼版本（Ubuntu 20.04 默认是 20.0.2）
+#     pip3 install -U pip      # 升到 24.x（pip 自己是 py3-none-any，任何版本都能升）
+#     pip3 install -r requirements-jetson.txt
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# 以下是"只在开发机上用到"的，板上不需要（列出来是为了避免误装）：
+#   torch / ultralytics   —— 导出 ONNX、训练、算 thop 口径的 FLOPs
+#   onnxconverter_common  —— 它的 convert_float_to_float16 在本模型上会产出非法图，
+#                            正解是 onnxruntime.transformers.float16，已随 ORT 提供
+#   onnxslim / polygraphy / thop —— 模型裁剪与性能分析工具
+# ---------------------------------------------------------------------------
